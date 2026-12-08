@@ -30,4 +30,4 @@ COPY --from=builder /app/.venv /app/.venv
 COPY . .
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
-CMD ["sh", "-c", "gunicorn wsgi:app --bind 0.0.0.0:${PORT:-8080}"]
+CMD ["sh", "-c", "/app/.venv/bin/gunicorn wsgi:app --bind 0.0.0.0:${PORT:-8080}"]
