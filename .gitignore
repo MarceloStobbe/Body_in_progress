@@ -7,6 +7,9 @@ __pycache__/
 *.pyo
 *.pyd
 
+.env
+.env.*
+
 instance/
 *.db
 *.sqlite
@@ -21,4 +24,7 @@ tests/
 
 .pytest_cache/
 
-app/static/uploads/
+backend/static/uploads/
+
+frontend/node_modules/
+frontend/dist/
