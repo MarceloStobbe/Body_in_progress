@@ -1,0 +1,208 @@
+:root {
+  --bg-main: #111111;
+  --bg-card: #1e1e1e;
+  --text-main: #ffffff;
+  --text-muted: #9ca3af;
+  --accent-color: #82764f;
+}
+
+html {
+  overflow-y: scroll;
+}
+
+[data-theme="light"] {
+  --bg-main: #ffffff !important;
+  --bg-card: #f8f9fa !important;
+  --text-main: #111111 !important;
+  --text-muted: #555555 !important;
+}
+
+[data-theme="light"] body {
+  background-color: #ffffff !important;
+  color: #111111 !important;
+}
+
+[data-theme="light"] header,
+[data-theme="light"] footer,
+[data-theme="light"] .bg-dark {
+  background-color: #ffffff !important;
+  color: #111111 !important;
+  border-color: #cccccc !important;
+}
+
+[data-theme="light"] .navbar-dark,
+[data-theme="light"] .footer {
+  background-color: #ffffff !important;
+  color: #111111 !important;
+}
+
+[data-theme="light"] .text-light,
+[data-theme="light"] h1,
+[data-theme="light"] h2,
+[data-theme="light"] h3,
+[data-theme="light"] h4,
+[data-theme="light"] h5,
+[data-theme="light"] h6,
+[data-theme="light"] p,
+[data-theme="light"] span:not([style*="color: var(--accent-color)"]),
+[data-theme="light"] label,
+[data-theme="light"] a:not(.btn) {
+  color: #111111 !important;
+}
+
+[data-theme="light"] .navbar-brand span[style*="color: var(--accent-color)"],
+[data-theme="light"] footer span[style*="color: var(--accent-color)"] {
+  color: var(--accent-color) !important;
+}
+
+[data-theme="light"] .form-control {
+  background-color: #ffffff !important;
+  color: #111111 !important;
+  border-color: #cccccc !important;
+}
+
+[data-theme="light"] .form-control::placeholder {
+  color: #666666 !important;
+}
+
+[data-theme="light"] .card,
+[data-theme="light"] [style*="background-color: var(--bg-card)"],
+[data-theme="light"] [style*="background-color: #1E1E1E"] {
+  background-color: #f8f9fa !important;
+  color: #111111 !important;
+  border-color: #dddddd !important;
+}
+
+[data-theme="light"] .btn-outline-light {
+  color: #111111 !important;
+  border-color: #111111 !important;
+}
+
+[data-theme="light"] .btn-outline-light:hover {
+  background-color: #111111 !important;
+  color: #ffffff !important;
+}
+
+body[data-accent="titanium-gray"] {
+  --accent-color: #9ca3af !important;
+}
+
+body[data-accent="neon-green"] {
+  --accent-color: #00ff66 !important;
+}
+
+body[data-accent="pink-energy"] {
+  --accent-color: #ff2a85 !important;
+}
+
+body[data-accent="flame-orange"] {
+  --accent-color: #ff6600 !important;
+}
+
+body[data-accent="electric-blue"] {
+  --accent-color: #00e5ff !important;
+}
+
+body {
+  background-color: var(--bg-main);
+  color: var(--text-main);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible {
+  outline: 3px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
+#avgSleepText,
+#avgQualityText,
+#avgConsumptionText {
+  color: var(--text-main) !important;
+}
+
+svg text {
+  fill: var(--text-main);
+}
+
+body.light-theme input[type="date"].custom-select-dropdown,
+body[data-theme="light"] input[type="date"].custom-select-dropdown {
+  color-scheme: light;
+}
+
+body.light-theme .theme-box-toggle,
+body[data-theme="light"] .theme-box-toggle {
+  background-color: rgba(0, 0, 0, 0.04) !important;
+  color: #212529 !important;
+  border-color: rgba(0, 0, 0, 0.15) !important;
+}
+
+body.light-theme .theme-badge,
+body[data-theme="light"] .theme-badge {
+  background-color: #f8f9fa !important;
+  color: #212529 !important;
+  border-color: rgba(0, 0, 0, 0.2) !important;
+}
+
+body.light-theme .custom-select-dropdown,
+body[data-theme="light"] .custom-select-dropdown {
+  background-color: #ffffff !important;
+  color: #212529 !important;
+  border-color: rgba(0, 0, 0, 0.2) !important;
+}
+
+body.light-theme .custom-select-dropdown option,
+body[data-theme="light"] .custom-select-dropdown option {
+  background-color: #ffffff !important;
+  color: #212529 !important;
+}
+
+body.light-theme .text-light-adapt,
+body[data-theme="light"] .text-light-adapt {
+  color: #111111 !important;
+}
+
+body.light-theme #avgSleepText,
+body[data-theme="light"] #avgSleepText,
+body.light-theme #avgQualityText,
+body[data-theme="light"] #avgQualityText,
+body.light-theme #avgConsumptionText,
+body[data-theme="light"] #avgConsumptionText {
+  color: #111111 !important;
+}
+
+body.light-theme svg text:not([fill="var(--accent-color)"]),
+body[data-theme="light"] svg text:not([fill="var(--accent-color)"]) {
+  fill: #333333 !important;
+}
+
+body[data-theme="light"] .theme-text-title,
+body[data-theme="light"] .form-check-label,
+body[data-theme="light"] .exercise-log-card strong,
+body[data-theme="light"] #activeExercisesList strong,
+body[data-theme="light"] #activeExercisesList h6 {
+  color: #111111 !important;
+}
+
+[data-theme="light"] #profileForm .form-control,
+.light-theme #profileForm .form-control,
+body[data-theme="light"] input#name,
+body[data-theme="light"] input#birth_date {
+  background-color: #ffffff !important;
+  color: #111111 !important;
+  border-color: #cccccc !important;
+}
+
+[data-theme="light"] #profileForm .form-control::placeholder,
+.light-theme #profileForm .form-control::placeholder {
+  color: #666666 !important;
+}
+
+[data-theme="light"] #profileForm .form-control::-webkit-calendar-picker-indicator,
+.light-theme #profileForm .form-control::-webkit-calendar-picker-indicator {
+  filter: none !important;
+}

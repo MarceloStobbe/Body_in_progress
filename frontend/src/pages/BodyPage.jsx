@@ -1,0 +1,1441 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Modal } from 'bootstrap';
+
+const BODY_METRICS_KEYS = [
+  'Weight',
+  'Height',
+  'Neck',
+  'Shoulders',
+  'Chest',
+  'Abdomen',
+  'RightBicep',
+  'LeftBicep',
+  'RightForearm',
+  'LeftForearm',
+  'Glutes',
+  'RightThigh',
+  'LeftThigh',
+  'RightCalf',
+  'LeftCalf',
+];
+
+function createEmptyFormState() {
+  return {
+    Weight: '',
+    Height: '',
+    Neck: '',
+    Shoulders: '',
+    Chest: '',
+    Abdomen: '',
+    RightBicep: '',
+    LeftBicep: '',
+    RightForearm: '',
+    LeftForearm: '',
+    Glutes: '',
+    RightThigh: '',
+    LeftThigh: '',
+    RightCalf: '',
+    LeftCalf: '',
+  };
+}
+
+function safeParseJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function buildChartData(history, metricKey, unit, viewportWidth) {
+  const validEntries = (history || []).filter(
+    (item) => item[metricKey] && Number(item[metricKey]) > 0
+  );
+
+  if (validEntries.length === 0) {
+    return {
+      hasData: false,
+      yLabels: ['--', '--', '--', '--'],
+      pointsString: '',
+      plotPoints: [],
+      isNarrow: viewportWidth < 460,
+    };
+  }
+
+  const svgWidth = 700;
+  const actualWidth = viewportWidth > 0 ? Math.min(viewportWidth - 64, svgWidth) : svgWidth;
+  const xScaleFactor = svgWidth / Math.max(200, actualWidth);
+  const isNarrow = actualWidth < 460;
+
+  const values = validEntries.map((e) => Number(e[metricKey]));
+  let minVal = Math.floor(Math.min(...values) * 0.9);
+  let maxVal = Math.ceil(Math.max(...values) * 1.1);
+  if (minVal === maxVal) {
+    minVal = 0;
+    maxVal = maxVal * 1.2 || 100;
+  }
+
+  const yLabels = [
+    maxVal.toFixed(0),
+    (maxVal - (maxVal - minVal) * 0.33).toFixed(0),
+    (maxVal - (maxVal - minVal) * 0.66).toFixed(0),
+    minVal.toFixed(0),
+  ];
+
+  const padX = isNarrow ? 36 * xScaleFactor : 50;
+  const usableWidth = Math.max(100, svgWidth - padX * 2);
+  const totalPoints = validEntries.length;
+  const xStep = totalPoints > 1 ? usableWidth / (totalPoints - 1) : 0;
+  let pointsString = '';
+
+  const plotPoints = validEntries.map((entry, idx) => {
+    const x = totalPoints === 1 ? svgWidth / 2 : padX + idx * xStep;
+    const val = Number(entry[metricKey]);
+    const y = Math.round(180 - ((val - minVal) / (maxVal - minVal)) * 180);
+    pointsString += `${x},${y} `;
+
+    const showDate =
+      !isNarrow || totalPoints <= 4 || idx === 0 || idx === totalPoints - 1 || idx % 2 === 0;
+    const dParts = String(entry.date || '').split('-');
+    const dateLabel = dParts.length >= 3 ? `${dParts[1]}/${dParts[2]}` : entry.date;
+
+    return {
+      x,
+      y: Math.max(14, y - 10),
+      rawY: y,
+      label: `${val}${unit}`,
+      dateLabel,
+      showDate,
+      isLast: idx === validEntries.length - 1,
+      xScaleFactor,
+    };
+  });
+
+  return {
+    hasData: true,
+    yLabels,
+    pointsString: pointsString.trim(),
+    plotPoints,
+    isNarrow,
+  };
+}
+
+export default function BodyPage() {
+  const [isConfigured, setIsConfigured] = useState(
+    () => localStorage.getItem('body_configured') === 'true'
+  );
+  const [hubOptIn, setHubOptIn] = useState(() => {
+    const configured = localStorage.getItem('body_configured') === 'true';
+    if (configured) return false;
+    return localStorage.getItem('body_hub_optin') === 'true';
+  });
+  const [configOpen, setConfigOpen] = useState(() => {
+    const configured = localStorage.getItem('body_configured') === 'true';
+    if (configured) return false;
+    return localStorage.getItem('body_hub_optin') === 'true';
+  });
+
+  const [history, setHistory] = useState(() =>
+    safeParseJson('body_metrics_history', [])
+  );
+  const [configForm, setConfigForm] = useState(() => createEmptyFormState());
+
+  const [trunkMetric, setTrunkMetric] = useState('Abdomen');
+  const [armsMetric, setArmsMetric] = useState('RightBicep');
+  const [legsMetric, setLegsMetric] = useState('Glutes');
+
+  const [historyListOpen, setHistoryListOpen] = useState(false);
+  const [addLogFormOpen, setAddLogFormOpen] = useState(false);
+  const [newLogDate, setNewLogDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [newLogForm, setNewLogForm] = useState(() => createEmptyFormState());
+
+  const [editingDate, setEditingDate] = useState(null);
+  const [editForm, setEditForm] = useState(() => createEmptyFormState());
+
+  const [modalTitle, setModalTitle] = useState('Body in Progress');
+  const [modalMessage, setModalMessage] = useState('');
+  const [pendingDeleteDate, setPendingDeleteDate] = useState(null);
+
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1024
+  );
+
+  const bipModalRef = useRef(null);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const showBipModal = useCallback((title, message, deleteDate = null) => {
+    setModalTitle(title);
+    setModalMessage(message);
+    setPendingDeleteDate(deleteDate);
+    if (bipModalRef.current) {
+      Modal.getOrCreateInstance(bipModalRef.current).show();
+    }
+  }, []);
+
+  const hideBipModal = useCallback(() => {
+    if (bipModalRef.current) {
+      const inst = Modal.getInstance(bipModalRef.current);
+      if (inst) inst.hide();
+    }
+  }, []);
+
+  const handleToggleHubOptIn = (checked) => {
+    setHubOptIn(checked);
+    localStorage.setItem('body_hub_optin', String(checked));
+    setConfigOpen(checked);
+    if (!checked) {
+      setHistoryListOpen(false);
+      setAddLogFormOpen(false);
+      setEditingDate(null);
+    }
+  };
+
+  const handleOpenConfigurationHub = () => {
+    const nextForm = createEmptyFormState();
+    if (history.length > 0) {
+      const latest = history[history.length - 1];
+      BODY_METRICS_KEYS.forEach((key) => {
+        nextForm[key] = latest[key] ? String(latest[key]) : '';
+      });
+    }
+    setConfigForm(nextForm);
+    setIsConfigured(false);
+    setHubOptIn(true);
+    setConfigOpen(true);
+    localStorage.setItem('body_hub_optin', 'true');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveConfiguration = () => {
+    const todayDate = new Date().toISOString().split('T')[0];
+    const nextHistory = [...history];
+
+    let previousWeight = 0;
+    let previousHeight = 0;
+    if (nextHistory.length > 0) {
+      const latestExisting = nextHistory[nextHistory.length - 1];
+      previousWeight = latestExisting.Weight || 0;
+      previousHeight = latestExisting.Height || 0;
+    }
+
+    const inputWeight = parseFloat(configForm.Weight);
+    const inputHeight = parseFloat(configForm.Height);
+
+    const finalWeight = !Number.isNaN(inputWeight) && inputWeight > 0 ? inputWeight : previousWeight;
+    const finalHeight =
+      !Number.isNaN(inputHeight) && inputHeight > 0
+        ? inputHeight
+        : previousHeight > 0
+        ? previousHeight
+        : 0;
+
+    const entry = {
+      date: todayDate,
+      Weight: finalWeight,
+      Height: finalHeight,
+      Neck: parseFloat(configForm.Neck) || 0,
+      Shoulders: parseFloat(configForm.Shoulders) || 0,
+      Chest: parseFloat(configForm.Chest) || 0,
+      Abdomen: parseFloat(configForm.Abdomen) || 0,
+      RightBicep: parseFloat(configForm.RightBicep) || 0,
+      LeftBicep: parseFloat(configForm.LeftBicep) || 0,
+      RightForearm: parseFloat(configForm.RightForearm) || 0,
+      LeftForearm: parseFloat(configForm.LeftForearm) || 0,
+      Glutes: parseFloat(configForm.Glutes) || 0,
+      RightThigh: parseFloat(configForm.RightThigh) || 0,
+      LeftThigh: parseFloat(configForm.LeftThigh) || 0,
+      RightCalf: parseFloat(configForm.RightCalf) || 0,
+      LeftCalf: parseFloat(configForm.LeftCalf) || 0,
+    };
+
+    const existingIndex = nextHistory.findIndex((item) => item.date === todayDate);
+    if (existingIndex >= 0) {
+      const existing = nextHistory[existingIndex];
+      Object.keys(entry).forEach((key) => {
+        if (entry[key] === 0 && existing[key]) {
+          entry[key] = existing[key];
+        }
+      });
+      nextHistory[existingIndex] = entry;
+    } else {
+      nextHistory.push(entry);
+    }
+
+    nextHistory.sort((a, b) => new Date(a.date) - new Date(b.date));
+
+    localStorage.setItem('body_metrics_history', JSON.stringify(nextHistory));
+    localStorage.setItem('body_configured', 'true');
+    localStorage.setItem('body_hub_optin', 'false');
+
+    setHistory(nextHistory);
+    setIsConfigured(true);
+    setHubOptIn(false);
+    setConfigOpen(false);
+  };
+
+  const handleToggleAddPastLogForm = () => {
+    setAddLogFormOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setNewLogDate(new Date().toISOString().split('T')[0]);
+        setNewLogForm(createEmptyFormState());
+      }
+      return next;
+    });
+    setEditingDate(null);
+  };
+
+  const handleSaveNewPastBodyLog = () => {
+    if (!newLogDate) {
+      showBipModal('Error', 'Please select a valid date.');
+      return;
+    }
+
+    const exists = history.some((item) => item.date === newLogDate);
+    if (exists) {
+      showBipModal(
+        'Notice',
+        'A body log for this date already exists. Please use View & Edit Past Logs to modify it.'
+      );
+      return;
+    }
+
+    let previousWeight = 0;
+    let previousHeight = 0;
+    if (history.length > 0) {
+      const latestExisting = history[history.length - 1];
+      previousWeight = latestExisting.Weight || 0;
+      previousHeight = latestExisting.Height || 0;
+    }
+
+    const inputWeight = parseFloat(newLogForm.Weight);
+    const inputHeight = parseFloat(newLogForm.Height);
+
+    const finalWeight = !Number.isNaN(inputWeight) && inputWeight > 0 ? inputWeight : previousWeight;
+    const finalHeight =
+      !Number.isNaN(inputHeight) && inputHeight > 0
+        ? inputHeight
+        : previousHeight > 0
+        ? previousHeight
+        : 0;
+
+    const entry = {
+      date: newLogDate,
+      Weight: finalWeight,
+      Height: finalHeight,
+      Neck: parseFloat(newLogForm.Neck) || 0,
+      Shoulders: parseFloat(newLogForm.Shoulders) || 0,
+      Chest: parseFloat(newLogForm.Chest) || 0,
+      Abdomen: parseFloat(newLogForm.Abdomen) || 0,
+      RightBicep: parseFloat(newLogForm.RightBicep) || 0,
+      LeftBicep: parseFloat(newLogForm.LeftBicep) || 0,
+      RightForearm: parseFloat(newLogForm.RightForearm) || 0,
+      LeftForearm: parseFloat(newLogForm.LeftForearm) || 0,
+      Glutes: parseFloat(newLogForm.Glutes) || 0,
+      RightThigh: parseFloat(newLogForm.RightThigh) || 0,
+      LeftThigh: parseFloat(newLogForm.LeftThigh) || 0,
+      RightCalf: parseFloat(newLogForm.RightCalf) || 0,
+      LeftCalf: parseFloat(newLogForm.LeftCalf) || 0,
+    };
+
+    const nextHistory = [...history, entry].sort(
+      (a, b) => new Date(a.date) - new Date(b.date)
+    );
+
+    localStorage.setItem('body_metrics_history', JSON.stringify(nextHistory));
+    setHistory(nextHistory);
+    setAddLogFormOpen(false);
+  };
+
+  const handleToggleInlineEdit = (dateStr) => {
+    if (editingDate === dateStr) {
+      setEditingDate(null);
+      return;
+    }
+    const found = history.find((item) => item.date === dateStr);
+    if (!found) return;
+
+    const nextEditForm = createEmptyFormState();
+    BODY_METRICS_KEYS.forEach((key) => {
+      nextEditForm[key] = found[key] ? String(found[key]) : '';
+    });
+    setEditForm(nextEditForm);
+    setEditingDate(dateStr);
+  };
+
+  const handleSaveInlineLogEntry = (dateStr) => {
+    const idx = history.findIndex((item) => item.date === dateStr);
+    if (idx < 0) return;
+
+    const nextHistory = [...history];
+    nextHistory[idx] = {
+      date: dateStr,
+      Weight: parseFloat(editForm.Weight) || 0,
+      Height: parseFloat(editForm.Height) || 0,
+      Neck: parseFloat(editForm.Neck) || 0,
+      Shoulders: parseFloat(editForm.Shoulders) || 0,
+      Chest: parseFloat(editForm.Chest) || 0,
+      Abdomen: parseFloat(editForm.Abdomen) || 0,
+      RightBicep: parseFloat(editForm.RightBicep) || 0,
+      LeftBicep: parseFloat(editForm.LeftBicep) || 0,
+      RightForearm: parseFloat(editForm.RightForearm) || 0,
+      LeftForearm: parseFloat(editForm.LeftForearm) || 0,
+      Glutes: parseFloat(editForm.Glutes) || 0,
+      RightThigh: parseFloat(editForm.RightThigh) || 0,
+      LeftThigh: parseFloat(editForm.LeftThigh) || 0,
+      RightCalf: parseFloat(editForm.RightCalf) || 0,
+      LeftCalf: parseFloat(editForm.LeftCalf) || 0,
+    };
+
+    localStorage.setItem('body_metrics_history', JSON.stringify(nextHistory));
+    setHistory(nextHistory);
+    setEditingDate(null);
+  };
+
+  const handleConfirmDeleteLog = () => {
+    if (!pendingDeleteDate) return;
+    const nextHistory = history.filter((item) => item.date !== pendingDeleteDate);
+    localStorage.setItem('body_metrics_history', JSON.stringify(nextHistory));
+    setHistory(nextHistory);
+    if (editingDate === pendingDeleteDate) {
+      setEditingDate(null);
+    }
+    setPendingDeleteDate(null);
+    hideBipModal();
+  };
+
+  const hasOverviewData = isConfigured && history.length > 0;
+
+  const bmiSummary = useMemo(() => {
+    if (history.length === 0) {
+      return {
+        currentWeightText: '0 kg',
+        idealWeightRangeText: '--',
+        progressPct: 0,
+        statusText: 'BMI Status: --',
+      };
+    }
+
+    const latest = history[history.length - 1];
+    if (latest.Height > 0 && latest.Weight > 0) {
+      const bmi = latest.Weight / (latest.Height * latest.Height);
+      const minIdealW = (18.5 * latest.Height * latest.Height).toFixed(1);
+      const maxIdealW = (24.9 * latest.Height * latest.Height).toFixed(1);
+
+      let progressPct = Math.round((latest.Weight / parseFloat(maxIdealW)) * 100);
+      if (progressPct > 100) progressPct = 100;
+
+      let status = 'Normal Weight';
+      if (bmi < 18.5) status = 'Underweight';
+      else if (bmi >= 25 && bmi < 30) status = 'Overweight';
+      else if (bmi >= 30) status = 'Obese';
+
+      return {
+        currentWeightText: `${latest.Weight} kg`,
+        idealWeightRangeText: `${minIdealW} kg - ${maxIdealW} kg`,
+        progressPct,
+        statusText: `BMI: ${bmi.toFixed(1)} (${status}) - Ideal target range calculated`,
+      };
+    }
+
+    return {
+      currentWeightText: `${latest.Weight || 0} kg`,
+      idealWeightRangeText: 'Set height to calculate',
+      progressPct: 0,
+      statusText: 'Please provide height to compute BMI & ideal weight range.',
+    };
+  }, [history]);
+
+  const weightChart = useMemo(
+    () => buildChartData(history, 'Weight', 'kg', viewportWidth),
+    [history, viewportWidth]
+  );
+  const trunkChart = useMemo(
+    () => buildChartData(history, trunkMetric, 'cm', viewportWidth),
+    [history, trunkMetric, viewportWidth]
+  );
+  const armsChart = useMemo(
+    () => buildChartData(history, armsMetric, 'cm', viewportWidth),
+    [history, armsMetric, viewportWidth]
+  );
+  const legsChart = useMemo(
+    () => buildChartData(history, legsMetric, 'cm', viewportWidth),
+    [history, legsMetric, viewportWidth]
+  );
+
+  const reversedHistory = useMemo(
+    () => [...history].sort((a, b) => new Date(b.date) - new Date(a.date)),
+    [history]
+  );
+
+  const renderSvgChart = (chartData, svgId) => (
+    <div className="d-flex" style={{ height: '220px' }}>
+      <div
+        className="d-flex flex-column justify-content-between text-end pe-2 theme-text-sub small fw-bold text-light-adapt"
+        style={{
+          width: '50px',
+          fontSize: '0.75rem',
+          height: '180px',
+          borderRight: '1px solid rgba(255,255,255,0.2)',
+        }}
+      >
+        {chartData.yLabels.map((lbl, idx) => (
+          <span key={idx}>{lbl}</span>
+        ))}
+      </div>
+      <div className="position-relative flex-grow-1" style={{ height: '220px' }}>
+        <div
+          className="position-absolute w-100 d-flex flex-column justify-content-between top-0 start-0"
+          style={{ height: '180px', pointerEvents: 'none', opacity: 0.15 }}
+        >
+          <div style={{ borderBottom: '1px dashed currentColor', width: '100%' }}></div>
+          <div style={{ borderBottom: '1px dashed currentColor', width: '100%' }}></div>
+          <div style={{ borderBottom: '1px dashed currentColor', width: '100%' }}></div>
+          <div style={{ borderBottom: '1px dashed currentColor', width: '100%' }}></div>
+          <div style={{ borderBottom: '1px solid currentColor', width: '100%' }}></div>
+        </div>
+        <svg
+          id={svgId}
+          className="position-absolute w-100 h-100 top-0 start-0"
+          style={{ zIndex: 2 }}
+          viewBox="0 0 700 220"
+          preserveAspectRatio="none"
+        >
+          {chartData.hasData && (
+            <>
+              <polyline
+                fill="none"
+                stroke="var(--accent-color)"
+                strokeWidth="3"
+                points={chartData.pointsString}
+              />
+              <g>
+                {chartData.plotPoints.map((pt, idx) => (
+                  <g key={idx}>
+                    <circle
+                      cx={pt.x}
+                      cy={pt.rawY}
+                      r={chartData.isNarrow ? '4.5' : '5'}
+                      fill="var(--accent-color)"
+                    />
+                    <text
+                      x={pt.x}
+                      y={pt.y}
+                      fill="currentColor"
+                      fontSize={chartData.isNarrow ? '10' : '11'}
+                      fontWeight="bold"
+                      textAnchor="middle"
+                      transform={`translate(${pt.x}, 0) scale(${pt.xScaleFactor}, 1) translate(${-pt.x}, 0)`}
+                    >
+                      {pt.label}
+                    </text>
+                    {pt.showDate && (
+                      <text
+                        x={pt.x}
+                        y={205}
+                        fill={pt.isLast ? 'var(--accent-color)' : '#a0aec0'}
+                        fontSize={chartData.isNarrow ? '9.5' : '10'}
+                        fontWeight="bold"
+                        textAnchor="middle"
+                        transform={`translate(${pt.x}, 0) scale(${pt.xScaleFactor}, 1) translate(${-pt.x}, 0)`}
+                      >
+                        {pt.dateLabel}
+                      </text>
+                    )}
+                  </g>
+                ))}
+              </g>
+            </>
+          )}
+        </svg>
+      </div>
+    </div>
+  );
+
+  const renderMetricInputsGrid = (formState, setFormState, includeWeightHeight = true) => (
+    <>
+      {includeWeightHeight && (
+        <div className="row g-3 mb-4">
+          <div className="col-md-6">
+            <label className="small fw-bold theme-text-title mb-1 text-light-adapt">
+              Body Weight
+            </label>
+            <div className="input-group">
+              <input
+                type="number"
+                className="form-control custom-select-dropdown"
+                placeholder="0.0"
+                step="0.1"
+                min="0"
+                value={formState.Weight}
+                onChange={(e) => setFormState((prev) => ({ ...prev, Weight: e.target.value }))}
+              />
+              <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
+                kg
+              </span>
+            </div>
+          </div>
+          <div className="col-md-6">
+            <label className="small fw-bold theme-text-title mb-1 text-light-adapt">
+              Height
+            </label>
+            <div className="input-group">
+              <input
+                type="number"
+                className="form-control custom-select-dropdown"
+                placeholder="1.75"
+                step="0.01"
+                min="0"
+                value={formState.Height}
+                onChange={(e) => setFormState((prev) => ({ ...prev, Height: e.target.value }))}
+              />
+              <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
+                m
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="card border-secondary theme-card p-3 mb-3 rounded-3 theme-box-toggle">
+        <div className="d-flex justify-content-between align-items-center mb-2">
+          <h6 className="fw-bold mb-0" style={{ color: 'var(--accent-color)' }}>
+            <i className="bi bi-shield-fill me-2"></i>Trunk &amp; Abdomen
+          </h6>
+        </div>
+        <div className="row g-3">
+          {[
+            { key: 'Neck', label: 'Neck' },
+            { key: 'Shoulders', label: 'Shoulders' },
+            { key: 'Chest', label: 'Chest' },
+            { key: 'Abdomen', label: 'Abdomen' },
+          ].map((item) => (
+            <div key={item.key} className="col-md-6">
+              <label className="small theme-text-sub mb-1 text-light-adapt">{item.label}</label>
+              <div className="input-group input-group-sm">
+                <input
+                  type="number"
+                  className="form-control custom-select-dropdown"
+                  placeholder="0.0"
+                  step="0.1"
+                  min="0"
+                  value={formState[item.key]}
+                  onChange={(e) =>
+                    setFormState((prev) => ({ ...prev, [item.key]: e.target.value }))
+                  }
+                />
+                <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
+                  cm
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="card border-secondary theme-card p-3 mb-3 rounded-3 theme-box-toggle">
+        <div className="d-flex justify-content-between align-items-center mb-2">
+          <h6 className="fw-bold mb-0" style={{ color: 'var(--accent-color)' }}>
+            <i className="bi bi-activity me-2"></i>Upper Limbs (Arms)
+          </h6>
+        </div>
+        <div className="row g-3">
+          {[
+            { key: 'RightBicep', label: 'Right Bicep' },
+            { key: 'LeftBicep', label: 'Left Bicep' },
+            { key: 'RightForearm', label: 'Right Forearm' },
+            { key: 'LeftForearm', label: 'Left Forearm' },
+          ].map((item) => (
+            <div key={item.key} className="col-md-6">
+              <label className="small theme-text-sub mb-1 text-light-adapt">{item.label}</label>
+              <div className="input-group input-group-sm">
+                <input
+                  type="number"
+                  className="form-control custom-select-dropdown"
+                  placeholder="0.0"
+                  step="0.1"
+                  min="0"
+                  value={formState[item.key]}
+                  onChange={(e) =>
+                    setFormState((prev) => ({ ...prev, [item.key]: e.target.value }))
+                  }
+                />
+                <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
+                  cm
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="card border-secondary theme-card p-3 mb-3 rounded-3 theme-box-toggle">
+        <div className="d-flex justify-content-between align-items-center mb-2">
+          <h6 className="fw-bold mb-0" style={{ color: 'var(--accent-color)' }}>
+            <i className="bi bi-lightning-charge-fill me-2"></i>Lower Limbs (Legs &amp; Glutes)
+          </h6>
+        </div>
+        <div className="row g-3">
+          {[
+            { key: 'Glutes', label: 'Glutes' },
+            { key: 'RightThigh', label: 'Right Thigh' },
+            { key: 'LeftThigh', label: 'Left Thigh' },
+            { key: 'RightCalf', label: 'Right Calf' },
+            { key: 'LeftCalf', label: 'Left Calf' },
+          ].map((item) => (
+            <div key={item.key} className="col-md-6">
+              <label className="small theme-text-sub mb-1 text-light-adapt">{item.label}</label>
+              <div className="input-group input-group-sm">
+                <input
+                  type="number"
+                  className="form-control custom-select-dropdown"
+                  placeholder="0.0"
+                  step="0.1"
+                  min="0"
+                  value={formState[item.key]}
+                  onChange={(e) =>
+                    setFormState((prev) => ({ ...prev, [item.key]: e.target.value }))
+                  }
+                />
+                <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
+                  cm
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="row justify-content-center mb-0 pb-0">
+      <div
+        className="col-lg-8 col-md-10 px-3"
+        style={{ width: '100%', maxWidth: '800px', margin: '0 auto' }}
+      >
+        <div className="text-center mb-4">
+          <div
+            className="d-inline-flex align-items-center justify-content-center rounded-circle p-3 mb-2 shadow-sm"
+            style={{
+              width: '70px',
+              height: '70px',
+              backgroundColor: 'rgba(212, 175, 55, 0.15)',
+              border: '1.5px solid var(--accent-color)',
+            }}
+          >
+            <i className="bi bi-rulers fs-2" style={{ color: 'var(--accent-color)' }}></i>
+          </div>
+          <h3 className="fw-bold theme-text-title mb-1 text-light-adapt">
+            Body Metrics &amp; Measurements
+          </h3>
+          <p className="small theme-text-sub text-light-adapt">
+            Track your physical transformation over time by recording detailed body circumferences,
+            height, and weight progression.
+          </p>
+        </div>
+
+        {!isConfigured && (
+          <div
+            id="bodyConfigContainer"
+            className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-4"
+          >
+            <div className="d-flex align-items-center justify-content-between p-3 rounded-3 theme-box-toggle border border-secondary mb-3">
+              <div>
+                <h6 className="fw-bold mb-1 theme-text-title text-light-adapt">
+                  <i className="bi bi-sliders me-2" style={{ color: 'var(--accent-color)' }}></i>
+                  Body Metrics Tracking Hub
+                </h6>
+                <span className="small theme-text-sub text-light-adapt">
+                  Enable body measurement logging and historical progression charts.
+                </span>
+              </div>
+              <div className="form-check form-switch fs-4">
+                <input
+                  className="form-check-input custom-accent-switch"
+                  type="checkbox"
+                  role="switch"
+                  id="bodyHubOptIn"
+                  checked={hubOptIn}
+                  onChange={(e) => handleToggleHubOptIn(e.target.checked)}
+                />
+              </div>
+            </div>
+
+            {configOpen && (
+              <div id="bodyHubContent" className="pt-2">
+                {renderMetricInputsGrid(configForm, setConfigForm, true)}
+                <div className="text-center mt-4">
+                  <button
+                    type="button"
+                    className="btn px-5 py-2 fw-bold rounded-pill shadow"
+                    onClick={handleSaveConfiguration}
+                    style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                  >
+                    Save Configuration
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {hasOverviewData && (
+          <>
+            <div
+              id="bodyDashboardView"
+              className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-4"
+            >
+              <div className="d-flex align-items-center justify-content-between mb-3">
+                <h5 className="fw-bold theme-text-title mb-0 text-light-adapt">
+                  <i
+                    className="bi bi-speedometer2 me-2"
+                    style={{ color: 'var(--accent-color)' }}
+                  ></i>
+                  BMI &amp; Body Weight Progress
+                </h5>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                  onClick={handleOpenConfigurationHub}
+                  style={{
+                    borderColor: 'rgba(255,255,255,0.2)',
+                    color: 'var(--accent-color)',
+                  }}
+                >
+                  <i className="bi bi-gear-fill me-1"></i> Edit Configuration
+                </button>
+              </div>
+
+              <div className="mb-0 p-3 rounded-3 theme-box-toggle border border-secondary">
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <span className="small theme-text-sub fw-bold text-light-adapt">
+                    Current Weight:{' '}
+                    <span id="dashCurrentWeight" className="theme-text-title text-light-adapt">
+                      {bmiSummary.currentWeightText}
+                    </span>
+                  </span>
+                  <span className="small theme-text-sub fw-bold text-light-adapt">
+                    Ideal Weight Range:{' '}
+                    <span id="dashIdealWeightRange" className="theme-text-title text-light-adapt">
+                      {bmiSummary.idealWeightRangeText}
+                    </span>
+                  </span>
+                </div>
+
+                <div
+                  className="progress mb-3"
+                  style={{
+                    height: '18px',
+                    backgroundColor: 'rgba(255,255,255,0.1)',
+                    borderRadius: '9px',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    id="bmiProgressBar"
+                    className="progress-bar"
+                    role="progressbar"
+                    style={{
+                      width: `${bmiSummary.progressPct}%`,
+                      backgroundColor: 'var(--accent-color)',
+                      transition: 'width 0.4s ease',
+                    }}
+                  ></div>
+                </div>
+                <div className="text-center mb-3">
+                  <span
+                    id="bmiStatusText"
+                    className="small fw-bold"
+                    style={{ color: 'var(--accent-color)' }}
+                  >
+                    {bmiSummary.statusText}
+                  </span>
+                </div>
+
+                <div className="mt-2 pt-2 border-top border-secondary mb-3">
+                  <p
+                    className="mb-0 theme-chart-desc text-light-adapt"
+                    style={{ fontSize: '0.75rem', lineHeight: 1.3 }}
+                  >
+                    <strong>BMI Calculation &amp; Reference:</strong> Body Mass Index (BMI) is
+                    calculated as your weight in kilograms divided by the square of your height in
+                    meters. It serves as a standard screening tool to categorize body weight status
+                    (Underweight, Normal, Overweight, Obese) based on general population metrics.
+                  </p>
+                </div>
+
+                <div
+                  className="small fw-bold px-3 py-2 rounded-3 text-center"
+                  style={{
+                    backgroundColor: 'rgba(212, 175, 55, 0.12)',
+                    color: 'var(--accent-color)',
+                  }}
+                >
+                  <i className="bi bi-info-circle-fill me-1"></i> Note: BMI is a general reference
+                  standard. Your ideal body composition depends heavily on muscle mass gains, strength
+                  training regimen, and individual body structure.
+                </div>
+              </div>
+            </div>
+
+            <div
+              id="weightHistoryView"
+              className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-4"
+            >
+              <div className="d-flex align-items-center justify-content-between mb-3">
+                <h5 className="fw-bold theme-text-title mb-0 text-light-adapt">
+                  <i className="bi bi-graph-up me-2" style={{ color: 'var(--accent-color)' }}></i>
+                  Weight History Chart (kg)
+                </h5>
+              </div>
+              <div className="p-3 rounded-3 theme-box-toggle border border-secondary">
+                {renderSvgChart(weightChart, 'weightSvgCanvas')}
+                <div className="mt-3 pt-2 border-top border-secondary">
+                  <p
+                    className="mb-0 theme-chart-desc text-light-adapt"
+                    style={{ fontSize: '0.75rem', lineHeight: 1.3 }}
+                  >
+                    <strong>Weight Trend Explanation:</strong> This chart illustrates your body weight
+                    fluctuations over time. Consistent tracking helps monitor progress toward your
+                    fitness goals, accounting for natural daily variations.
+                  </p>
+                </div>
+                <div className="mt-3 text-center">
+                  <div
+                    className="small fw-bold px-3 py-2 rounded-3 mt-2"
+                    style={{
+                      backgroundColor: 'rgba(212, 175, 55, 0.12)',
+                      color: 'var(--accent-color)',
+                    }}
+                  >
+                    <i className="bi bi-award-fill me-1"></i> Every kilogram tracked brings you
+                    closer to mastering your ideal body weight!
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div
+              id="trunkHistoryView"
+              className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-4"
+            >
+              <div className="d-flex flex-wrap align-items-center justify-content-between mb-3 gap-2">
+                <h5 className="fw-bold theme-text-title mb-0 text-light-adapt">
+                  <i
+                    className="bi bi-shield-fill me-2"
+                    style={{ color: 'var(--accent-color)' }}
+                  ></i>
+                  Trunk &amp; Abdomen Progression
+                </h5>
+                <div style={{ maxWidth: '200px' }}>
+                  <select
+                    id="trunkFilterSelect"
+                    className="form-select form-select-sm border-secondary custom-select-dropdown"
+                    value={trunkMetric}
+                    onChange={(e) => setTrunkMetric(e.target.value)}
+                  >
+                    <option value="Abdomen">Abdomen</option>
+                    <option value="Chest">Chest</option>
+                    <option value="Shoulders">Shoulders</option>
+                    <option value="Neck">Neck</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-3 theme-box-toggle border border-secondary mb-3">
+                {renderSvgChart(trunkChart, 'trunkSvgCanvas')}
+                <div className="mt-3 pt-2 border-top border-secondary">
+                  <p
+                    className="mb-0 theme-chart-desc text-light-adapt"
+                    style={{ fontSize: '0.75rem', lineHeight: 1.3 }}
+                  >
+                    <strong>Trunk Progression Explanation:</strong> This chart tracks circumferences
+                    around your core body areas (Abdomen, Chest, Shoulders, and Neck). It highlights
+                    changes in fat distribution and upper body muscle development.
+                  </p>
+                </div>
+                <div className="mt-3 text-center">
+                  <div
+                    className="small fw-bold px-3 py-2 rounded-3 mt-2"
+                    style={{
+                      backgroundColor: 'rgba(212, 175, 55, 0.12)',
+                      color: 'var(--accent-color)',
+                    }}
+                  >
+                    <i className="bi bi-award-fill me-1"></i> Strengthening your core builds the
+                    foundation for total body balance and power!
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div
+              id="armsHistoryView"
+              className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-4"
+            >
+              <div className="d-flex flex-wrap align-items-center justify-content-between mb-3 gap-2">
+                <h5 className="fw-bold theme-text-title mb-0 text-light-adapt">
+                  <i className="bi bi-activity me-2" style={{ color: 'var(--accent-color)' }}></i>
+                  Upper Limbs Progression
+                </h5>
+                <div style={{ maxWidth: '220px' }}>
+                  <select
+                    id="armsFilterSelect"
+                    className="form-select form-select-sm border-secondary custom-select-dropdown"
+                    value={armsMetric}
+                    onChange={(e) => setArmsMetric(e.target.value)}
+                  >
+                    <option value="RightBicep">Right Bicep</option>
+                    <option value="LeftBicep">Left Bicep</option>
+                    <option value="RightForearm">Right Forearm</option>
+                    <option value="LeftForearm">Left Forearm</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-3 theme-box-toggle border border-secondary mb-3">
+                {renderSvgChart(armsChart, 'armsSvgCanvas')}
+                <div className="mt-3 pt-2 border-top border-secondary">
+                  <p
+                    className="mb-0 theme-chart-desc text-light-adapt"
+                    style={{ fontSize: '0.75rem', lineHeight: 1.3 }}
+                  >
+                    <strong>Upper Limbs Explanation:</strong> This chart records measurements for your
+                    biceps and forearms, assisting in evaluating muscle hypertrophy and strength
+                    training effectiveness in your arms.
+                  </p>
+                </div>
+                <div className="mt-3 text-center">
+                  <div
+                    className="small fw-bold px-3 py-2 rounded-3 mt-2"
+                    style={{
+                      backgroundColor: 'rgba(212, 175, 55, 0.12)',
+                      color: 'var(--accent-color)',
+                    }}
+                  >
+                    <i className="bi bi-award-fill me-1"></i> Consistent upper body training unlocks
+                    incredible arm definition and strength!
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div
+              id="legsHistoryView"
+              className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-4"
+            >
+              <div className="d-flex flex-wrap align-items-center justify-content-between mb-3 gap-2">
+                <h5 className="fw-bold theme-text-title mb-0 text-light-adapt">
+                  <i
+                    className="bi bi-lightning-charge-fill me-2"
+                    style={{ color: 'var(--accent-color)' }}
+                  ></i>
+                  Lower Limbs Progression
+                </h5>
+                <div style={{ maxWidth: '220px' }}>
+                  <select
+                    id="legsFilterSelect"
+                    className="form-select form-select-sm border-secondary custom-select-dropdown"
+                    value={legsMetric}
+                    onChange={(e) => setLegsMetric(e.target.value)}
+                  >
+                    <option value="Glutes">Glutes</option>
+                    <option value="RightThigh">Right Thigh</option>
+                    <option value="LeftThigh">Left Thigh</option>
+                    <option value="RightCalf">Right Calf</option>
+                    <option value="LeftCalf">Left Calf</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-3 theme-box-toggle border border-secondary mb-3">
+                {renderSvgChart(legsChart, 'legsSvgCanvas')}
+                <div className="mt-3 pt-2 border-top border-secondary">
+                  <p
+                    className="mb-0 theme-chart-desc text-light-adapt"
+                    style={{ fontSize: '0.75rem', lineHeight: 1.3 }}
+                  >
+                    <strong>Lower Limbs Explanation:</strong> This chart plots circumference
+                    measurements for your glutes, thighs, and calves, helping monitor lower body
+                    development and muscle tone.
+                  </p>
+                </div>
+                <div className="mt-3 text-center">
+                  <div
+                    id="bodyMotivationMessage"
+                    className="small fw-bold px-3 py-2 rounded-3 mt-2"
+                    style={{
+                      backgroundColor: 'rgba(212, 175, 55, 0.12)',
+                      color: 'var(--accent-color)',
+                    }}
+                  >
+                    <i className="bi bi-award-fill me-1"></i> Consistent tracking is key to measuring
+                    true physical transformation!
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div
+              id="historyManagementContainer"
+              className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-0"
+            >
+              <div className="d-flex align-items-center justify-content-between mb-3">
+                <h5 className="fw-bold theme-text-title mb-0 text-light-adapt">
+                  <i
+                    className="bi bi-calendar2-week me-2"
+                    style={{ color: 'var(--accent-color)' }}
+                  ></i>
+                  Historical Data Logs &amp; Management
+                </h5>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                  onClick={() => {
+                    setHistoryListOpen((prev) => !prev);
+                    setEditingDate(null);
+                    setAddLogFormOpen(false);
+                  }}
+                  style={{
+                    borderColor: 'rgba(255,255,255,0.2)',
+                    color: 'var(--accent-color)',
+                  }}
+                >
+                  <i className="bi bi-list-check me-1"></i> View &amp; Edit Past Logs
+                </button>
+              </div>
+
+              {historyListOpen && (
+                <div id="logsListSection" className="pt-2">
+                  <div className="mb-3">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                      onClick={handleToggleAddPastLogForm}
+                      style={{
+                        borderColor: 'rgba(255,255,255,0.2)',
+                        color: 'var(--accent-color)',
+                      }}
+                    >
+                      <i className="bi bi-plus-circle me-1"></i> Add Log
+                    </button>
+                  </div>
+
+                  {addLogFormOpen && (
+                    <div
+                      id="bodyAddPastLogSection"
+                      className="pt-2 pb-3 border-top border-secondary mb-3"
+                    >
+                      <h6 className="fw-bold mb-2 pt-2" style={{ color: 'var(--accent-color)' }}>
+                        Add Missing Body Log
+                      </h6>
+                      <p className="small theme-text-sub mb-3 text-light-adapt">
+                        Select a date and insert past body metrics and circumferences (only one entry
+                        per day is allowed):
+                      </p>
+
+                      <div className="row g-3 mb-3">
+                        <div className="col-md-4">
+                          <label className="small theme-text-sub mb-1 text-light-adapt">
+                            Date
+                          </label>
+                          <input
+                            type="date"
+                            className="form-control form-control-sm custom-select-dropdown"
+                            value={newLogDate}
+                            onChange={(e) => setNewLogDate(e.target.value)}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="small theme-text-sub mb-1 text-light-adapt">
+                            Weight (kg)
+                          </label>
+                          <input
+                            type="number"
+                            className="form-control form-control-sm custom-select-dropdown"
+                            step="0.1"
+                            min="0"
+                            placeholder="0.0"
+                            value={newLogForm.Weight}
+                            onChange={(e) =>
+                              setNewLogForm((prev) => ({ ...prev, Weight: e.target.value }))
+                            }
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="small theme-text-sub mb-1 text-light-adapt">
+                            Height (m)
+                          </label>
+                          <input
+                            type="number"
+                            className="form-control form-control-sm custom-select-dropdown"
+                            step="0.01"
+                            min="0"
+                            placeholder="1.75"
+                            value={newLogForm.Height}
+                            onChange={(e) =>
+                              setNewLogForm((prev) => ({ ...prev, Height: e.target.value }))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {renderMetricInputsGrid(newLogForm, setNewLogForm, false)}
+
+                      <div className="text-center d-flex justify-content-center gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-sm px-4 py-2 fw-bold rounded-pill shadow"
+                          onClick={handleSaveNewPastBodyLog}
+                          style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                        >
+                          Save Past Log
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm px-4 py-2 fw-bold rounded-pill shadow btn-outline-secondary"
+                          onClick={handleToggleAddPastLogForm}
+                          style={{
+                            borderColor: 'rgba(255,255,255,0.2)',
+                            color: 'var(--text-color)',
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <p className="small theme-text-sub mb-2 text-light-adapt">
+                    Select a date below to load and edit the metrics recorded on that specific day:
+                  </p>
+                  <div id="loggedDatesContainer" className="d-flex flex-column gap-2 mb-3">
+                    {reversedHistory.length === 0 ? (
+                      <span className="small theme-text-sub">No history logs found.</span>
+                    ) : (
+                      reversedHistory.map((entry) => {
+                        const isEditingThis = editingDate === entry.date;
+                        return (
+                          <div key={entry.date} className="d-flex flex-column gap-2">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-secondary text-start d-flex justify-content-between align-items-center py-2 px-3 rounded-3"
+                              style={{
+                                borderColor: 'rgba(255,255,255,0.2)',
+                                color: 'var(--text-color)',
+                                backgroundColor: 'var(--bg-input, rgba(0,0,0,0.2))',
+                              }}
+                              onClick={() => handleToggleInlineEdit(entry.date)}
+                            >
+                              <span>
+                                <i
+                                  className="bi bi-calendar-event me-2"
+                                  style={{ color: 'var(--accent-color)' }}
+                                ></i>
+                                {entry.date}
+                              </span>
+                              <span className="small theme-text-sub">
+                                Weight: {entry.Weight || 0}kg
+                              </span>
+                            </button>
+
+                            {isEditingThis && (
+                              <div className="body-inline-edit-form pt-3 pb-2 px-3 border border-secondary rounded-3 theme-box-toggle mt-1 mb-2">
+                                <div className="d-flex justify-content-between align-items-center mb-3">
+                                  <h6
+                                    className="fw-bold mb-0"
+                                    style={{ color: 'var(--accent-color)' }}
+                                  >
+                                    Editing Log for:{' '}
+                                    <span className="theme-text-title text-light-adapt">
+                                      {entry.date}
+                                    </span>
+                                  </h6>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-danger py-0 px-2"
+                                    style={{ fontSize: '0.8rem' }}
+                                    onClick={() =>
+                                      showBipModal(
+                                        'Confirm Deletion',
+                                        `Are you sure you want to delete the log for ${entry.date}?`,
+                                        entry.date
+                                      )
+                                    }
+                                  >
+                                    Delete Log
+                                  </button>
+                                </div>
+
+                                <div className="row g-3 mb-3">
+                                  <div className="col-md-6">
+                                    <label className="small theme-text-sub mb-1 text-light-adapt">
+                                      Weight (kg)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      className="form-control form-control-sm custom-select-dropdown"
+                                      step="0.1"
+                                      min="0"
+                                      value={editForm.Weight}
+                                      onChange={(e) =>
+                                        setEditForm((prev) => ({
+                                          ...prev,
+                                          Weight: e.target.value,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                  <div className="col-md-6">
+                                    <label className="small theme-text-sub mb-1 text-light-adapt">
+                                      Height (m)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      className="form-control form-control-sm custom-select-dropdown"
+                                      step="0.01"
+                                      min="0"
+                                      value={editForm.Height}
+                                      onChange={(e) =>
+                                        setEditForm((prev) => ({
+                                          ...prev,
+                                          Height: e.target.value,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                  {[
+                                    { key: 'Neck', label: 'Neck' },
+                                    { key: 'Shoulders', label: 'Shoulders' },
+                                    { key: 'Chest', label: 'Chest' },
+                                    { key: 'Abdomen', label: 'Abdomen' },
+                                    { key: 'RightBicep', label: 'Right Bicep' },
+                                    { key: 'LeftBicep', label: 'Left Bicep' },
+                                    { key: 'RightForearm', label: 'Right Forearm' },
+                                    { key: 'LeftForearm', label: 'Left Forearm' },
+                                    { key: 'Glutes', label: 'Glutes' },
+                                    { key: 'RightThigh', label: 'Right Thigh' },
+                                    { key: 'LeftThigh', label: 'Left Thigh' },
+                                    { key: 'RightCalf', label: 'Right Calf' },
+                                    { key: 'LeftCalf', label: 'Left Calf' },
+                                  ].map((item) => (
+                                    <div key={item.key} className="col-md-3">
+                                      <label className="small theme-text-sub mb-1 text-light-adapt">
+                                        {item.label}
+                                      </label>
+                                      <input
+                                        type="number"
+                                        className="form-control form-control-sm custom-select-dropdown"
+                                        step="0.1"
+                                        min="0"
+                                        value={editForm[item.key]}
+                                        onChange={(e) =>
+                                          setEditForm((prev) => ({
+                                            ...prev,
+                                            [item.key]: e.target.value,
+                                          }))
+                                        }
+                                      />
+                                    </div>
+                                  ))}
+                                </div>
+
+                                <div className="text-center">
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm px-4 py-2 fw-bold rounded-pill shadow"
+                                    onClick={() => handleSaveInlineLogEntry(entry.date)}
+                                    style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                                  >
+                                    Save Changes
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      <div
+        ref={bipModalRef}
+        className="modal fade"
+        id="bipCustomModal"
+        tabIndex="-1"
+        aria-hidden="true"
+      >
+        <div className="modal-dialog modal-dialog-centered">
+          <div
+            className="modal-content rounded-4 shadow-lg theme-card border border-secondary"
+            style={{
+              backgroundColor: 'var(--bg-card, #1e1e1e)',
+              color: 'var(--text-color, #ffffff)',
+            }}
+          >
+            <div className="modal-header border-bottom border-secondary">
+              <h5 className="modal-title fw-bold" style={{ color: 'var(--accent-color)' }}>
+                {modalTitle}
+              </h5>
+              <button
+                type="button"
+                className="btn-close btn-close-white"
+                data-bs-dismiss="modal"
+                aria-label="Close"
+              ></button>
+            </div>
+            <div className="modal-body text-light-adapt">
+              <p className="mb-0">{modalMessage}</p>
+            </div>
+            <div className="modal-footer border-top border-secondary">
+              {pendingDeleteDate ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm px-4 fw-bold rounded-pill shadow btn-danger"
+                    onClick={handleConfirmDeleteLog}
+                  >
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm px-4 fw-bold rounded-pill shadow btn-outline-secondary"
+                    data-bs-dismiss="modal"
+                    style={{
+                      borderColor: 'rgba(255,255,255,0.2)',
+                      color: 'var(--text-color)',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm px-4 fw-bold rounded-pill"
+                  data-bs-dismiss="modal"
+                  style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                >
+                  OK
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
