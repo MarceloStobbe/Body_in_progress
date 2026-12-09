@@ -10,15 +10,6 @@ from flask_jwt_extended import (
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from backend import db
-from backend.models import (
-    AdminAuditLog,
-    ContentReport,
-    PasswordResetToken,
-    Post,
-    Story,
-    User,
-    UserNotification,
-)
 
 main_bp = Blueprint("main", __name__, url_prefix="/api")
 
