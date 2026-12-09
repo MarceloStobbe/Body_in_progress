@@ -13,6 +13,7 @@ import SleepPage from './pages/SleepPage';
 import ProgressPage from './pages/ProgressPage';
 import ProfilePage from './pages/ProfilePage';
 import PasswordPage from './pages/PasswordPage';
+import NotificationsPage from './pages/NotificationsPage';
 import TermsPage from './pages/TermsPage';
 import PrivacyPage from './pages/PrivacyPage';
 
@@ -34,6 +35,7 @@ export default function App() {
             <Route path="/progress" element={<ProgressPage />} />
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="/password" element={<PasswordPage />} />
+            <Route path="/notifications" element={<NotificationsPage />} />
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />

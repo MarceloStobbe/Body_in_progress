@@ -6,6 +6,19 @@ const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000/api')
   ''
 );
 
+function getAuthHeaders(includeJson = true) {
+  const token =
+    localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
+  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 function resolveMediaSrc(rawUrl) {
   if (!rawUrl) return '';
   if (
@@ -208,6 +221,11 @@ export default function BipPage() {
 
   const [deleteTarget, setDeleteTarget] = useState({ type: null, id: null });
 
+  const [reportTarget, setReportTarget] = useState({ type: null, id: null });
+  const [reportReason, setReportReason] = useState('Inappropriate content');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportStatusMsg, setReportStatusMsg] = useState('');
+
   const [feedAudioEnabled, setFeedAudioEnabled] = useState(false);
   const [playingFeedPostId, setPlayingFeedPostId] = useState(null);
   const [containerSize, setContainerSize] = useState({ width: 420, height: 420 });
@@ -245,6 +263,7 @@ export default function BipPage() {
   const createPostModalRef = useRef(null);
   const storyViewerModalRef = useRef(null);
   const confirmDeleteModalRef = useRef(null);
+  const reportModalRef = useRef(null);
   const validationAlertModalRef = useRef(null);
 
   const surfaceStyle = {
@@ -753,17 +772,11 @@ export default function BipPage() {
 
   const sendPostData = (formData, isStoryMode, fallbackMediaUrl) => {
     const endpoint = isStoryMode ? '/api/bip/stories' : '/api/bip/posts';
-    const token =
-      localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
-    const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
 
     fetch(endpoint, {
       method: 'POST',
       credentials: 'include',
-      headers,
+      headers: getAuthHeaders(false),
       body: formData,
     })
       .then((res) => res.json().catch(() => ({})))
@@ -964,6 +977,47 @@ export default function BipPage() {
     }
   };
 
+  const openReportModal = (type, id) => {
+    setOpenPostMenuId(null);
+    setOpenStoryMenu(false);
+    setReportTarget({ type, id });
+    setReportReason('Inappropriate content');
+    setReportDetails('');
+    setReportStatusMsg('');
+    if (reportModalRef.current) {
+      Modal.getOrCreateInstance(reportModalRef.current).show();
+    }
+  };
+
+  const handleSubmitReport = async (e) => {
+    e.preventDefault();
+    if (!reportTarget.type || !reportTarget.id) return;
+
+    const res = await fetch('/api/reports', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders(true),
+      body: JSON.stringify({
+        target_type: reportTarget.type,
+        target_id: reportTarget.id,
+        reason: reportReason,
+        details: reportDetails.trim(),
+      }),
+    });
+
+    if (res.ok) {
+      setReportStatusMsg('Report submitted.');
+      setTimeout(() => {
+        if (reportModalRef.current) {
+          const inst = Modal.getInstance(reportModalRef.current);
+          if (inst) inst.hide();
+        }
+      }, 700);
+    } else {
+      setReportStatusMsg('Could not submit report.');
+    }
+  };
+
   const handleExecuteDelete = () => {
     if (confirmDeleteModalRef.current) {
       const inst = Modal.getInstance(confirmDeleteModalRef.current);
@@ -977,6 +1031,7 @@ export default function BipPage() {
         fetch(`/api/bip/stories/${targetStory.id}`, {
           method: 'DELETE',
           credentials: 'include',
+          headers: getAuthHeaders(true),
         }).catch(() => {});
       }
       setStories((prev) => prev.filter((_, idx) => idx !== currentStoryIndex));
@@ -993,6 +1048,7 @@ export default function BipPage() {
       fetch(`/api/bip/posts/${numericId}`, {
         method: 'DELETE',
         credentials: 'include',
+        headers: getAuthHeaders(true),
       }).catch(() => {});
       setPosts((prev) => prev.filter((p) => String(p.id) !== String(numericId)));
       setActivities((prev) => [
@@ -1451,7 +1507,7 @@ export default function BipPage() {
                         <div
                           className="position-absolute end-0 mt-1 py-1 rounded-3 shadow-lg border"
                           style={{
-                            minWidth: '165px',
+                            minWidth: '175px',
                             zIndex: 1045,
                             backgroundColor: isLight ? '#ffffff' : '#1f1f23',
                             borderColor: isLight
@@ -1478,6 +1534,14 @@ export default function BipPage() {
                               style={{ color: 'var(--accent-color)' }}
                             ></i>
                             <span>Edit Caption</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="w-100 text-start btn btn-sm border-0 bg-transparent px-3 py-2 d-flex align-items-center gap-2 text-warning"
+                            onClick={() => openReportModal('post', currentId)}
+                          >
+                            <i className="bi bi-flag-fill"></i>
+                            <span>Report Post</span>
                           </button>
                           <hr
                             className="my-1"
@@ -2372,12 +2436,20 @@ export default function BipPage() {
                       <div
                         className="position-absolute end-0 mt-1 py-1 rounded-3 shadow-lg border"
                         style={{
-                          minWidth: '150px',
+                          minWidth: '165px',
                           zIndex: 40,
                           backgroundColor: '#1f1f23',
                           borderColor: 'rgba(255,255,255,0.2)',
                         }}
                       >
+                        <button
+                          type="button"
+                          className="w-100 text-start btn btn-sm border-0 bg-transparent px-3 py-2 text-warning d-flex align-items-center gap-2"
+                          onClick={() => openReportModal('story', activeStory?.id)}
+                        >
+                          <i className="bi bi-flag-fill"></i>
+                          <span>Report Story</span>
+                        </button>
                         <button
                           type="button"
                           id="deleteStoryOptionBtn"
@@ -2527,6 +2599,72 @@ export default function BipPage() {
                 <i className="bi bi-chevron-right fs-5"></i>
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <div
+        ref={reportModalRef}
+        className="modal fade"
+        id="reportModal"
+        tabIndex="-1"
+        aria-hidden="true"
+        style={{ zIndex: 1065 }}
+      >
+        <div className="modal-dialog modal-dialog-centered" style={{ maxWidth: '400px' }}>
+          <div className="modal-content shadow-lg rounded-4 p-4 border" style={surfaceStyle}>
+            <h5 className="fw-bold mb-3" style={{ color: 'var(--accent-color)' }}>
+              Report {reportTarget.type === 'story' ? 'Story' : 'Post'}
+            </h5>
+            {reportStatusMsg && (
+              <div className="alert alert-info py-2 small">{reportStatusMsg}</div>
+            )}
+            <form onSubmit={handleSubmitReport}>
+              <div className="mb-3">
+                <label className="form-label small fw-semibold" style={primaryTextStyle}>
+                  Reason
+                </label>
+                <select
+                  className="form-select"
+                  style={inputFieldStyle}
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                >
+                  <option value="Inappropriate content">Inappropriate content</option>
+                  <option value="Offensive or abusive behavior">Offensive or abusive behavior</option>
+                  <option value="Improper promotion or spam">Improper promotion or spam</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+              <div className="mb-3">
+                <label className="form-label small fw-semibold" style={primaryTextStyle}>
+                  Details
+                </label>
+                <textarea
+                  className="form-control"
+                  rows="3"
+                  style={inputFieldStyle}
+                  value={reportDetails}
+                  onChange={(e) => setReportDetails(e.target.value)}
+                ></textarea>
+              </div>
+              <div className="d-flex gap-2 justify-content-end">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary rounded-pill px-3"
+                  data-bs-dismiss="modal"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-sm fw-bold rounded-pill px-4"
+                  style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                >
+                  Submit Report
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       </div>

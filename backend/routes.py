@@ -10,7 +10,15 @@ from flask_jwt_extended import (
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from backend import db
-from backend.models import PasswordResetToken, Post, Story, User
+from backend.models import (
+    AdminAuditLog,
+    ContentReport,
+    PasswordResetToken,
+    Post,
+    Story,
+    User,
+    UserNotification,
+)
 
 main_bp = Blueprint("main", __name__, url_prefix="/api")
 
@@ -59,11 +67,81 @@ def serialize_user(user):
         "name": get_display_name(user, first_name_only=False),
         "first_name": get_display_name(user, first_name_only=True),
         "email": getattr(user, "email", None),
+        "role": getattr(user, "role", "user"),
+        "account_status": getattr(user, "account_status", "active"),
+        "status_reason": getattr(user, "status_reason", None),
         "profile_photo": getattr(user, "profile_photo", None),
         "birth_date": user.birth_date.isoformat() if getattr(user, "birth_date", None) else None,
         "height": getattr(user, "height", None),
         "theme_preference": getattr(user, "theme_preference", "gold"),
     }
+
+
+def serialize_notification(notif):
+    return {
+        "id": notif.id,
+        "sender_id": notif.sender_id,
+        "recipient_id": notif.recipient_id,
+        "parent_id": notif.parent_id,
+        "category": notif.category,
+        "subject": notif.subject or "",
+        "message": notif.message,
+        "is_read": notif.is_read,
+        "created_at": notif.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def serialize_report(report):
+    return {
+        "id": report.id,
+        "reporter_id": report.reporter_id,
+        "target_type": report.target_type,
+        "target_id": report.target_id,
+        "reason": report.reason,
+        "details": report.details or "",
+        "status": report.status,
+        "admin_notes": report.admin_notes or "",
+        "resolved_by_id": report.resolved_by_id,
+        "created_at": report.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "resolved_at": report.resolved_at.strftime("%Y-%m-%d %H:%M:%S") if report.resolved_at else None,
+    }
+
+
+def require_admin():
+    user = get_authenticated_user()
+    if not user:
+        return None, (jsonify({"status": "error", "message": "User not found."}), 404)
+    if user.account_status != "active":
+        return None, (jsonify({"status": "error", "message": "Account is not active."}), 403)
+    if user.role != "admin":
+        return None, (jsonify({"status": "error", "message": "Admin access required."}), 403)
+    return user, None
+
+
+def create_notification(sender_id, recipient_id, message, category="general", subject="", parent_id=None):
+    notif = UserNotification(
+        sender_id=sender_id,
+        recipient_id=recipient_id,
+        parent_id=parent_id,
+        category=category,
+        subject=subject,
+        message=message,
+        is_read=False,
+    )
+    db.session.add(notif)
+    return notif
+
+
+def log_admin_action(admin_id, action, target_type, target_id, reason=None):
+    entry = AdminAuditLog(
+        admin_id=admin_id,
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        reason=reason,
+    )
+    db.session.add(entry)
+    return entry
 
 
 @main_bp.route("/health", methods=["GET"])
@@ -80,6 +158,13 @@ def login():
 
     if not user or not verify_user_password(user, password):
         return jsonify({"status": "error", "message": "Invalid email or password."}), 401
+
+    if user.account_status != "active":
+        return jsonify({
+            "status": "error",
+            "message": f"Account status: {user.account_status}.",
+            "reason": user.status_reason or "",
+        }), 403
 
     access_token = create_access_token(identity=str(user.id))
     return jsonify({
@@ -112,7 +197,12 @@ def register():
         candidate_username = f"{base_username}_{counter}"
         counter += 1
 
-    new_user = User(username=candidate_username, email=email)
+    new_user = User(
+        username=candidate_username,
+        email=email,
+        role="user",
+        account_status="active",
+    )
     set_user_password(new_user, password)
     db.session.add(new_user)
     db.session.commit()
@@ -311,7 +401,7 @@ def handle_bip_posts():
         db.session.commit()
         return jsonify({"status": "success", "post": new_post.to_dict()}), 201
 
-    posts = Post.query.order_by(Post.created_at.desc()).all()
+    posts = Post.query.filter_by(is_deleted=False).order_by(Post.created_at.desc()).all()
     return jsonify([p.to_dict() for p in posts]), 200
 
 
@@ -320,9 +410,16 @@ def handle_bip_posts():
 def delete_bip_post(post_id):
     user = get_authenticated_user()
     post = Post.query.get_or_404(post_id)
-    if post.user_id is not None and user and post.user_id != user.id:
+    if post.user_id is not None and user and post.user_id != user.id and user.role != "admin":
         return jsonify({"status": "error", "message": "Forbidden"}), 403
-    db.session.delete(post)
+
+    data = request.get_json(silent=True) or {}
+    reason = (data.get("reason") or "Deleted by user").strip()
+
+    post.is_deleted = True
+    post.deleted_at = datetime.utcnow()
+    post.deleted_by_id = user.id if user else None
+    post.deletion_reason = reason
     db.session.commit()
     return jsonify({"status": "success"}), 200
 
@@ -365,7 +462,7 @@ def handle_bip_stories():
         db.session.commit()
         return jsonify({"status": "success", "story": new_story.to_dict()}), 201
 
-    stories = Story.query.order_by(Story.created_at.desc()).all()
+    stories = Story.query.filter_by(is_deleted=False).order_by(Story.created_at.desc()).all()
     return jsonify([s.to_dict() for s in stories]), 200
 
 
@@ -374,8 +471,304 @@ def handle_bip_stories():
 def delete_bip_story(story_id):
     user = get_authenticated_user()
     story = Story.query.get_or_404(story_id)
-    if story.user_id is not None and user and story.user_id != user.id:
+    if story.user_id is not None and user and story.user_id != user.id and user.role != "admin":
         return jsonify({"status": "error", "message": "Forbidden"}), 403
-    db.session.delete(story)
+
+    data = request.get_json(silent=True) or {}
+    reason = (data.get("reason") or "Deleted by user").strip()
+
+    story.is_deleted = True
+    story.deleted_at = datetime.utcnow()
+    story.deleted_by_id = user.id if user else None
+    story.deletion_reason = reason
     db.session.commit()
     return jsonify({"status": "success"}), 200
+
+
+@main_bp.route("/reports", methods=["POST"])
+@jwt_required()
+def create_report():
+    user = get_authenticated_user()
+    if not user:
+        return jsonify({"status": "error", "message": "User not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    target_type = (data.get("target_type") or "").strip().lower()
+    target_id = data.get("target_id")
+    reason = (data.get("reason") or "").strip()
+    details = (data.get("details") or "").strip()
+
+    if target_type not in ("post", "story", "user") or not target_id or not reason:
+        return jsonify({"status": "error", "message": "target_type, target_id and reason are required."}), 400
+
+    try:
+        target_id_int = int(target_id)
+    except (ValueError, TypeError):
+        return jsonify({"status": "error", "message": "Invalid target_id."}), 400
+
+    report = ContentReport(
+        reporter_id=user.id,
+        target_type=target_type,
+        target_id=target_id_int,
+        reason=reason,
+        details=details,
+        status="open",
+    )
+    db.session.add(report)
+    db.session.flush()
+
+    create_notification(
+        sender_id=user.id,
+        recipient_id=None,
+        category="report",
+        subject=f"Report #{report.id}: {target_type} #{target_id_int}",
+        message=f"Reason: {reason}. Details: {details}" if details else f"Reason: {reason}",
+    )
+    db.session.commit()
+
+    return jsonify({"status": "success", "report": serialize_report(report)}), 201
+
+
+@main_bp.route("/notifications", methods=["GET", "POST"])
+@jwt_required()
+def handle_notifications():
+    user = get_authenticated_user()
+    if not user:
+        return jsonify({"status": "error", "message": "User not found."}), 404
+
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        message = (data.get("message") or "").strip()
+        subject = (data.get("subject") or "").strip()
+        category = (data.get("category") or "feedback").strip()
+        parent_id = data.get("parent_id")
+
+        if not message:
+            return jsonify({"status": "error", "message": "Message is required."}), 400
+
+        parent_id_int = None
+        if parent_id is not None:
+            try:
+                parent_id_int = int(parent_id)
+            except (ValueError, TypeError):
+                return jsonify({"status": "error", "message": "Invalid parent_id."}), 400
+
+        notif = create_notification(
+            sender_id=user.id,
+            recipient_id=None,
+            parent_id=parent_id_int,
+            category=category,
+            subject=subject,
+            message=message,
+        )
+        db.session.commit()
+        return jsonify({"status": "success", "notification": serialize_notification(notif)}), 201
+
+    if user.role == "admin":
+        items = UserNotification.query.order_by(UserNotification.created_at.desc()).all()
+    else:
+        items = (
+            UserNotification.query.filter(
+                (UserNotification.recipient_id == user.id) | (UserNotification.sender_id == user.id)
+            )
+            .order_by(UserNotification.created_at.desc())
+            .all()
+        )
+    return jsonify([serialize_notification(n) for n in items]), 200
+
+
+@main_bp.route("/notifications/<int:notif_id>/read", methods=["PATCH", "POST"])
+@jwt_required()
+def mark_notification_read(notif_id):
+    user = get_authenticated_user()
+    notif = UserNotification.query.get_or_404(notif_id)
+    if user.role != "admin" and notif.recipient_id != user.id:
+        return jsonify({"status": "error", "message": "Forbidden"}), 403
+    notif.is_read = True
+    db.session.commit()
+    return jsonify({"status": "success", "notification": serialize_notification(notif)}), 200
+
+
+@main_bp.route("/admin/reports", methods=["GET"])
+@jwt_required()
+def admin_list_reports():
+    admin, err = require_admin()
+    if err:
+        return err
+
+    reports = ContentReport.query.order_by(ContentReport.created_at.desc()).all()
+    result = []
+    for rep in reports:
+        item_data = serialize_report(rep)
+        if rep.target_type == "post":
+            target = Post.query.get(rep.target_id)
+            item_data["target"] = target.to_dict() if target else None
+        elif rep.target_type == "story":
+            target = Story.query.get(rep.target_id)
+            item_data["target"] = target.to_dict() if target else None
+        elif rep.target_type == "user":
+            target = User.query.get(rep.target_id)
+            item_data["target"] = serialize_user(target) if target else None
+        result.append(item_data)
+
+    return jsonify(result), 200
+
+
+@main_bp.route("/admin/reports/<int:report_id>/resolve", methods=["POST"])
+@jwt_required()
+def admin_resolve_report(report_id):
+    admin, err = require_admin()
+    if err:
+        return err
+
+    report = ContentReport.query.get_or_404(report_id)
+    data = request.get_json(silent=True) or {}
+    decision = (data.get("decision") or "dismiss").strip().lower()
+    reason = (data.get("reason") or report.reason or "Policy violation").strip()
+    admin_notes = (data.get("admin_notes") or "").strip()
+
+    if decision not in ("delete_content", "dismiss"):
+        return jsonify({"status": "error", "message": "Invalid decision."}), 400
+
+    if decision == "delete_content":
+        author_id = None
+        if report.target_type == "post":
+            post = Post.query.get(report.target_id)
+            if post:
+                author_id = post.user_id
+                post.is_deleted = True
+                post.deleted_at = datetime.utcnow()
+                post.deleted_by_id = admin.id
+                post.deletion_reason = reason
+            log_admin_action(admin.id, "delete_post", "post", report.target_id, reason)
+        elif report.target_type == "story":
+            story = Story.query.get(report.target_id)
+            if story:
+                author_id = story.user_id
+                story.is_deleted = True
+                story.deleted_at = datetime.utcnow()
+                story.deleted_by_id = admin.id
+                story.deletion_reason = reason
+            log_admin_action(admin.id, "delete_story", "story", report.target_id, reason)
+
+        if author_id:
+            create_notification(
+                sender_id=admin.id,
+                recipient_id=author_id,
+                category="moderation",
+                subject="Content removed",
+                message=f"Your {report.target_type} was removed. Reason: {reason}. Please avoid repeating this.",
+            )
+
+        create_notification(
+            sender_id=admin.id,
+            recipient_id=report.reporter_id,
+            category="report",
+            subject="Report resolved",
+            message=f"The reported {report.target_type} was reviewed and removed.",
+        )
+        report.status = "resolved"
+    else:
+        report.status = "dismissed"
+
+    report.admin_notes = admin_notes
+    report.resolved_by_id = admin.id
+    report.resolved_at = datetime.utcnow()
+    db.session.commit()
+
+    return jsonify({"status": "success", "report": serialize_report(report)}), 200
+
+
+@main_bp.route("/admin/notifications/reply", methods=["POST"])
+@jwt_required()
+def admin_reply_notification():
+    admin, err = require_admin()
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    recipient_id = data.get("recipient_id")
+    message = (data.get("message") or "").strip()
+    subject = (data.get("subject") or "Admin message").strip()
+    parent_id = data.get("parent_id")
+
+    if not recipient_id or not message:
+        return jsonify({"status": "error", "message": "recipient_id and message are required."}), 400
+
+    try:
+        recipient_id_int = int(recipient_id)
+    except (ValueError, TypeError):
+        return jsonify({"status": "error", "message": "Invalid recipient_id."}), 400
+
+    recipient = User.query.get(recipient_id_int)
+    if not recipient:
+        return jsonify({"status": "error", "message": "Recipient not found."}), 404
+
+    parent_id_int = None
+    if parent_id is not None:
+        try:
+            parent_id_int = int(parent_id)
+        except (ValueError, TypeError):
+            return jsonify({"status": "error", "message": "Invalid parent_id."}), 400
+
+    notif = create_notification(
+        sender_id=admin.id,
+        recipient_id=recipient.id,
+        parent_id=parent_id_int,
+        category="reply",
+        subject=subject,
+        message=message,
+    )
+    db.session.commit()
+
+    return jsonify({"status": "success", "notification": serialize_notification(notif)}), 201
+
+
+@main_bp.route("/admin/users", methods=["GET"])
+@jwt_required()
+def admin_list_users():
+    admin, err = require_admin()
+    if err:
+        return err
+
+    users = User.query.order_by(User.id.asc()).all()
+    return jsonify([serialize_user(u) for u in users]), 200
+
+
+@main_bp.route("/admin/users/<int:user_id>/status", methods=["POST"])
+@jwt_required()
+def admin_update_user_status(user_id):
+    admin, err = require_admin()
+    if err:
+        return err
+
+    target_user = User.query.get_or_404(user_id)
+    data = request.get_json(silent=True) or {}
+    status = (data.get("status") or "").strip().lower()
+    reason = (data.get("reason") or "Improper use").strip()
+
+    if status not in ("active", "deactivated", "banned", "deleted"):
+        return jsonify({"status": "error", "message": "Invalid status."}), 400
+
+    target_user.account_status = status
+    target_user.status_reason = reason
+    target_user.status_updated_at = datetime.utcnow()
+
+    action_map = {
+        "active": "activate_user",
+        "deactivated": "deactivate_user",
+        "banned": "ban_user",
+        "deleted": "delete_user",
+    }
+    log_admin_action(admin.id, action_map[status], "user", target_user.id, reason)
+
+    create_notification(
+        sender_id=admin.id,
+        recipient_id=target_user.id,
+        category="account",
+        subject=f"Account {status}",
+        message=f"Your account status is now {status}. Reason: {reason}",
+    )
+    db.session.commit()
+
+    return jsonify({"status": "success", "user": serialize_user(target_user)}), 200

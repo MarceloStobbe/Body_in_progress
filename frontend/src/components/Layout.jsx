@@ -75,6 +75,7 @@ export default function Layout({ children }) {
   const user = auth.user ?? null;
   const logout = typeof auth.logout === 'function' ? auth.logout : () => {};
   const isAuthenticated = Boolean(auth.isAuthenticated ?? user);
+  const isAdmin = user?.role === 'admin';
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -87,6 +88,7 @@ export default function Layout({ children }) {
     isAuthenticated ? getSavedUserAccent(user) : DEFAULT_ACCENT
   );
   const [imgError, setImgError] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   const [accentOpen, setAccentOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
@@ -103,6 +105,26 @@ export default function Layout({ children }) {
   );
 
   const audioRef = useRef(null);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setUnreadCount(0);
+      return;
+    }
+    const token =
+      localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    fetch('/api/notifications', { credentials: 'include', headers })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((list) => {
+        if (!Array.isArray(list)) return;
+        const count = list.filter((n) => !n.is_read && n.recipient_id === user?.id).length;
+        setUnreadCount(count);
+      })
+      .catch(() => {});
+  }, [isAuthenticated, user?.id, location.pathname]);
 
   useEffect(() => {
     setImgError(false);
@@ -384,6 +406,27 @@ export default function Layout({ children }) {
                   )}
 
                   <Link
+                    to="/notifications"
+                    className="btn btn-sm btn-outline-secondary rounded-circle p-0 d-flex align-items-center justify-content-center position-relative text-decoration-none shadow-sm"
+                    style={{
+                      width: '36px',
+                      height: '36px',
+                      borderColor: 'rgba(255, 255, 255, 0.2)',
+                    }}
+                    title={isAdmin ? 'Admin Board & Inbox' : 'Notifications'}
+                  >
+                    <i className="bi bi-bell-fill" style={{ color: 'var(--accent-color)' }}></i>
+                    {unreadCount > 0 && (
+                      <span
+                        className="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger"
+                        style={{ fontSize: '0.6rem' }}
+                      >
+                        {unreadCount}
+                      </span>
+                    )}
+                  </Link>
+
+                  <Link
                     to="/bip"
                     className="btn btn-sm rounded-circle p-0 d-flex align-items-center justify-content-center text-decoration-none shadow-sm"
                     style={{
@@ -561,6 +604,19 @@ export default function Layout({ children }) {
                             style={{ color: 'var(--accent-color)' }}
                           ></i>
                           Dashboard
+                        </Link>
+                      </li>
+                      <li>
+                        <Link
+                          className="dropdown-item py-2 d-flex align-items-center gap-2"
+                          to="/notifications"
+                          onClick={() => setUserOpen(false)}
+                        >
+                          <i
+                            className="bi bi-bell"
+                            style={{ color: 'var(--accent-color)' }}
+                          ></i>
+                          {isAdmin ? 'Admin Board' : 'Notifications'}
                         </Link>
                       </li>
                       <li>

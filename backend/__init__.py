@@ -3,10 +3,53 @@ from flask import Flask, send_from_directory
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import inspect, text
 
 db = SQLAlchemy()
 jwt = JWTManager()
 cors = CORS()
+
+
+def _ensure_schema_columns():
+    engine = db.engine
+    inspector = inspect(engine)
+    dialect = engine.dialect.name
+
+    column_patches = {
+        'users': [
+            ('role', "VARCHAR(20) NOT NULL DEFAULT 'user'"),
+            ('account_status', "VARCHAR(20) NOT NULL DEFAULT 'active'"),
+            ('status_reason', 'TEXT'),
+            ('status_updated_at', 'TIMESTAMP'),
+            ('created_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'),
+        ],
+        'posts': [
+            ('user_id', 'INTEGER'),
+            ('is_deleted', 'BOOLEAN NOT NULL DEFAULT FALSE'),
+            ('deleted_at', 'TIMESTAMP'),
+            ('deleted_by_id', 'INTEGER'),
+            ('deletion_reason', 'TEXT'),
+        ],
+        'stories': [
+            ('user_id', 'INTEGER'),
+            ('is_deleted', 'BOOLEAN NOT NULL DEFAULT FALSE'),
+            ('deleted_at', 'TIMESTAMP'),
+            ('deleted_by_id', 'INTEGER'),
+            ('deletion_reason', 'TEXT'),
+        ],
+    }
+
+    for table_name, columns in column_patches.items():
+        if not inspector.has_table(table_name):
+            continue
+        existing_cols = {col['name'] for col in inspector.get_columns(table_name)}
+        for col_name, col_type in columns:
+            if col_name not in existing_cols:
+                ddl = f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}"
+                if dialect == 'sqlite' and 'NOT NULL' in col_type and 'DEFAULT' not in col_type:
+                    ddl = f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type.replace('NOT NULL', '')}"
+                db.session.execute(text(ddl))
+    db.session.commit()
 
 
 def create_app(test_config=None):
@@ -31,7 +74,7 @@ def create_app(test_config=None):
     cors.init_app(
         app,
         resources={r'/api/*': {'origins': os.environ.get('FRONTEND_URL', '*')}},
-        allow_headers=['Content-Type', 'Authorization'],
+        allow_headers=['Content-Type', 'Authorization', 'X-Requested-With'],
     )
 
     from backend.routes import main_bp
@@ -60,5 +103,6 @@ def create_app(test_config=None):
     with app.app_context():
         import backend.models
         db.create_all()
+        _ensure_schema_columns()
 
     return app
