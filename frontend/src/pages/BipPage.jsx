@@ -19,6 +19,30 @@ function getAuthHeaders(includeJson = true) {
   return headers;
 }
 
+function getAccountScopeKey() {
+  try {
+    const profileObj = JSON.parse(localStorage.getItem('bip_user_profile') || 'null');
+    if (profileObj?.email) {
+      return (
+        String(profileObj.email)
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, '_') || 'guest'
+      );
+    }
+  } catch {
+    return 'guest';
+  }
+
+  const raw =
+    localStorage.getItem('bip_user_email') ||
+    localStorage.getItem('user_email') ||
+    localStorage.getItem('bip_user_id') ||
+    localStorage.getItem('user_id') ||
+    'guest';
+  return String(raw).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'guest';
+}
+
 function resolveMediaSrc(rawUrl) {
   if (!rawUrl) return '';
   if (
@@ -119,8 +143,20 @@ function readStoredList(key, fallbackArray) {
   return fallbackArray;
 }
 
+function readActiveProfile() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('bip_user_profile') || 'null');
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    return {};
+  }
+  return {};
+}
+
 export default function BipPage() {
   const [theme, setTheme] = useState(() => readActiveTheme());
+  const [accountKey, setAccountKey] = useState(() => getAccountScopeKey());
+  const [profileSnapshot, setProfileSnapshot] = useState(() => readActiveProfile());
 
   useEffect(() => {
     setTheme(readActiveTheme());
@@ -131,57 +167,111 @@ export default function BipPage() {
       attributes: true,
       attributeFilter: ['data-theme'],
     });
-    return () => observer.disconnect();
+
+    const syncAccount = () => {
+      const nextKey = getAccountScopeKey();
+      setAccountKey((prev) => (prev === nextKey ? prev : nextKey));
+      setProfileSnapshot(readActiveProfile());
+    };
+
+    window.addEventListener('storage', syncAccount);
+    window.addEventListener('bipProfileUpdated', syncAccount);
+    const interval = setInterval(syncAccount, 1000);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('storage', syncAccount);
+      window.removeEventListener('bipProfileUpdated', syncAccount);
+      clearInterval(interval);
+    };
   }, []);
 
   const isLight = theme === 'light';
 
-  const currentUserName = useMemo(() => {
+  const currentUserHandle = useMemo(() => {
     const raw =
-      window.currentUserName ||
-      localStorage.getItem('bip_user_name') ||
-      localStorage.getItem('user_name');
-    return raw && raw !== 'User' ? raw : 'Marcelo Stobbe';
-  }, []);
+      profileSnapshot?.bip_username ||
+      profileSnapshot?.bipUsername ||
+      profileSnapshot?.username ||
+      profileSnapshot?.name ||
+      '';
+    return String(raw).trim() || 'User';
+  }, [profileSnapshot, accountKey]);
 
   const userPhotoUrl = useMemo(() => {
     const raw =
-      window.userProfilePhotoUrl ||
-      localStorage.getItem('bip_user_profile_photo') ||
-      localStorage.getItem('user_profile_photo') ||
+      profileSnapshot?.profile_photo ||
+      profileSnapshot?.profilePhoto ||
       '';
     return raw ? resolveMediaSrc(raw) : '';
-  }, []);
+  }, [profileSnapshot, accountKey]);
 
-  const [stories, setStories] = useState(() => {
-    if (Array.isArray(window.serverStories) && window.serverStories.length > 0) {
-      return [...window.serverStories];
-    }
-    return readStoredList('bip_stories_history', []);
-  });
+  const postsStorageKey = `bip_posts_history_${accountKey}`;
+  const storiesStorageKey = `bip_stories_history_${accountKey}`;
 
-  const [posts, setPosts] = useState(() => {
-    if (Array.isArray(window.serverPosts) && window.serverPosts.length > 0) {
-      return [...window.serverPosts];
-    }
-    return readStoredList('bip_posts_history', []);
-  });
+  const [stories, setStories] = useState(() =>
+    readStoredList(`bip_stories_history_${getAccountScopeKey()}`, [])
+  );
+
+  const [posts, setPosts] = useState(() =>
+    readStoredList(`bip_posts_history_${getAccountScopeKey()}`, [])
+  );
+
+  useEffect(() => {
+    localStorage.removeItem('bip_posts_history');
+    localStorage.removeItem('bip_stories_history');
+    setStories(readStoredList(storiesStorageKey, []));
+    setPosts(readStoredList(postsStorageKey, []));
+    setCurrentTab('home');
+    setFollowingState({});
+    setLikedState({});
+    setCommentsByPost({});
+    setCommentDrafts({});
+    setCaptionOverrides({});
+    setEditDrafts({});
+    setActivities([]);
+  }, [accountKey, postsStorageKey, storiesStorageKey]);
+
+  useEffect(() => {
+    const headers = getAuthHeaders(false);
+    if (!headers.Authorization) return;
+
+    Promise.all([
+      fetch('/api/bip/posts', { credentials: 'include', headers }).then((r) =>
+        r.ok ? r.json() : null
+      ),
+      fetch('/api/bip/stories', { credentials: 'include', headers }).then((r) =>
+        r.ok ? r.json() : null
+      ),
+    ])
+      .then(([serverPosts, serverStories]) => {
+        if (Array.isArray(serverPosts)) {
+          const activePosts = serverPosts.filter((p) => !p.is_deleted);
+          setPosts(activePosts);
+        }
+        if (Array.isArray(serverStories)) {
+          const activeStories = serverStories.filter((s) => !s.is_deleted);
+          setStories(activeStories);
+        }
+      })
+      .catch(() => {});
+  }, [accountKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem('bip_posts_history', JSON.stringify(posts));
+      localStorage.setItem(postsStorageKey, JSON.stringify(posts));
     } catch {
       return;
     }
-  }, [posts]);
+  }, [posts, postsStorageKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem('bip_stories_history', JSON.stringify(stories));
+      localStorage.setItem(storiesStorageKey, JSON.stringify(stories));
     } catch {
       return;
     }
-  }, [stories]);
+  }, [stories, storiesStorageKey]);
 
   const [currentTab, setCurrentTab] = useState('home');
   const [followingState, setFollowingState] = useState({});
@@ -717,7 +807,7 @@ export default function BipPage() {
     if (isStoryMode) {
       const createdStory = serverPayload || {
         id: Date.now(),
-        author_name: currentUserName,
+        author_name: currentUserHandle,
         caption: captionInput,
         music: selectedMusicTrack,
         music_preview_url: selectedMusicPreviewUrl,
@@ -734,7 +824,7 @@ export default function BipPage() {
     } else {
       const createdPost = serverPayload || {
         id: Date.now(),
-        author_name: currentUserName,
+        author_name: currentUserHandle,
         caption: captionInput,
         music: selectedMusicTrack,
         music_preview_url: selectedMusicPreviewUrl,
@@ -779,7 +869,13 @@ export default function BipPage() {
       headers: getAuthHeaders(false),
       body: formData,
     })
-      .then((res) => res.json().catch(() => ({})))
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.message || 'Publish failed');
+        }
+        return data;
+      })
       .then((data) => {
         const payload = data.story || data.post || data.data || null;
         if (data.status === 'success' || data.ok || payload) {
@@ -787,7 +883,7 @@ export default function BipPage() {
         } else {
           appendPublishedItem(isStoryMode, {
             id: Date.now(),
-            author_name: currentUserName,
+            author_name: currentUserHandle,
             caption: captionInput,
             music: selectedMusicTrack,
             music_preview_url: selectedMusicPreviewUrl,
@@ -801,7 +897,7 @@ export default function BipPage() {
       .catch(() => {
         appendPublishedItem(isStoryMode, {
           id: Date.now(),
-          author_name: currentUserName,
+          author_name: currentUserHandle,
           caption: captionInput,
           music: selectedMusicTrack,
           music_preview_url: selectedMusicPreviewUrl,
@@ -993,27 +1089,31 @@ export default function BipPage() {
     e.preventDefault();
     if (!reportTarget.type || !reportTarget.id) return;
 
-    const res = await fetch('/api/reports', {
-      method: 'POST',
-      credentials: 'include',
-      headers: getAuthHeaders(true),
-      body: JSON.stringify({
-        target_type: reportTarget.type,
-        target_id: reportTarget.id,
-        reason: reportReason,
-        details: reportDetails.trim(),
-      }),
-    });
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          target_type: reportTarget.type,
+          target_id: reportTarget.id,
+          reason: reportReason,
+          details: reportDetails.trim(),
+        }),
+      });
 
-    if (res.ok) {
-      setReportStatusMsg('Report submitted.');
-      setTimeout(() => {
-        if (reportModalRef.current) {
-          const inst = Modal.getInstance(reportModalRef.current);
-          if (inst) inst.hide();
-        }
-      }, 700);
-    } else {
+      if (res.ok) {
+        setReportStatusMsg('Report submitted.');
+        setTimeout(() => {
+          if (reportModalRef.current) {
+            const inst = Modal.getInstance(reportModalRef.current);
+            if (inst) inst.hide();
+          }
+        }, 700);
+      } else {
+        setReportStatusMsg('Could not submit report.');
+      }
+    } catch {
       setReportStatusMsg('Could not submit report.');
     }
   };
@@ -1105,7 +1205,7 @@ export default function BipPage() {
       ...prev,
       [postId]: [
         ...(prev[postId] || []),
-        { author: currentUserName, text, time: 'Just now' },
+        { author: currentUserHandle, text, time: 'Just now' },
       ],
     }));
     setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
@@ -1220,7 +1320,7 @@ export default function BipPage() {
                     color: 'var(--accent-color)',
                   }}
                 >
-                  {currentUserName[0]}
+                  {currentUserHandle[0]}
                 </div>
               )}
               <div
@@ -1275,7 +1375,7 @@ export default function BipPage() {
                     />
                   ) : (
                     <span className="fw-bold text-light" style={{ fontSize: '0.85rem' }}>
-                      {currentUserName[0]}
+                      {currentUserHandle[0]}
                     </span>
                   )}
                 </div>
@@ -1288,7 +1388,7 @@ export default function BipPage() {
                   ...primaryTextStyle,
                 }}
               >
-                {currentUserName}
+                {stories[0].author_name || currentUserHandle}
               </small>
             </div>
           )}
@@ -1387,9 +1487,9 @@ export default function BipPage() {
               const authorName =
                 post.author_name && post.author_name !== 'User'
                   ? post.author_name
-                  : currentUserName;
+                  : currentUserHandle;
               const formattedDate = formatSimpleDate(post.created_at);
-              const isSelfPost = authorName === currentUserName;
+              const isSelfPost = authorName === currentUserHandle;
               const isFollowing = Boolean(followingState[authorName]);
               const isLiked = Boolean(likedState[currentId]);
               const postComments = commentsByPost[currentId] || [];
@@ -1425,7 +1525,7 @@ export default function BipPage() {
                           ...primaryTextStyle,
                         }}
                       >
-                        {userPhotoUrl ? (
+                        {isSelfPost && userPhotoUrl ? (
                           <img
                             src={userPhotoUrl}
                             alt="Profile"
@@ -2193,7 +2293,7 @@ export default function BipPage() {
                               />
                             ) : (
                               <span style={{ color: 'var(--accent-color)' }}>
-                                {currentUserName[0]}
+                                {currentUserHandle[0]}
                               </span>
                             )}
                           </div>
@@ -2202,7 +2302,7 @@ export default function BipPage() {
                               className="fw-bold"
                               style={{ fontSize: '0.84rem', ...primaryTextStyle }}
                             >
-                              {currentUserName}
+                              {currentUserHandle}
                             </span>
                             <small
                               id="previewMusic"
@@ -2331,7 +2431,7 @@ export default function BipPage() {
                           {captionInput.trim() !== '' && (
                             <>
                               <strong className="me-1" style={primaryTextStyle}>
-                                {currentUserName}
+                                {currentUserHandle}
                               </strong>
                               {captionInput}
                             </>
@@ -2401,13 +2501,13 @@ export default function BipPage() {
                         />
                       ) : (
                         <div className="w-100 h-100 bg-secondary d-flex align-items-center justify-content-center text-xs text-light">
-                          {currentUserName[0]}
+                          {currentUserHandle[0]}
                         </div>
                       )}
                     </div>
                   </div>
                   <span className="fw-bold small text-light" id="viewerUsernameText">
-                    {activeStory?.author_name || currentUserName}
+                    {activeStory?.author_name || currentUserHandle}
                   </span>
                   <span
                     className="small bip-story-date"

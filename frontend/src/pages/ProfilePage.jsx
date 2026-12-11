@@ -13,6 +13,18 @@ const DARK_INPUT_STYLE = {
   borderColor: '#6c757d',
 };
 
+function normalizeBipUsername(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9._]/g, '');
+}
+
+function isValidBipUsername(handle) {
+  return /^[a-z0-9._]{3,30}$/.test(handle);
+}
+
 function formatDateInput(value) {
   if (!value) return '';
   if (typeof value === 'string') {
@@ -21,43 +33,32 @@ function formatDateInput(value) {
   return '';
 }
 
-function readInitialProfileData(user) {
-  let savedProfile = {};
-  try {
-    savedProfile = JSON.parse(localStorage.getItem('bip_user_profile') || '{}');
-  } catch {
-    savedProfile = {};
+function readUserScopedProfile(user) {
+  const email = String(user?.email || '').trim().toLowerCase();
+  let scoped = {};
+
+  if (email) {
+    try {
+      scoped = JSON.parse(localStorage.getItem(`bip_profile_${email}`) || '{}');
+    } catch {
+      scoped = {};
+    }
   }
 
-  const initialName =
-    user?.name ||
-    user?.username ||
-    savedProfile.name ||
-    localStorage.getItem('bip_user_name') ||
-    localStorage.getItem('user_name') ||
-    '';
-
-  const initialBirthDate = formatDateInput(
-    user?.birth_date ||
-      user?.birthDate ||
-      savedProfile.birthDate ||
-      savedProfile.birth_date ||
-      localStorage.getItem('bip_user_birth_date') ||
-      localStorage.getItem('user_birth_date') ||
-      ''
+  const initialName = user?.name ?? scoped?.name ?? '';
+  const initialBipUsername = normalizeBipUsername(
+    user?.bip_username ?? user?.bipUsername ?? scoped?.bip_username ?? ''
   );
-
+  const initialBirthDate = formatDateInput(
+    user?.birth_date ?? user?.birthDate ?? scoped?.birth_date ?? ''
+  );
   const initialPhoto =
-    user?.profile_photo ||
-    user?.profilePhoto ||
-    savedProfile.profilePhoto ||
-    savedProfile.profile_photo ||
-    localStorage.getItem('bip_user_profile_photo') ||
-    localStorage.getItem('user_profile_photo') ||
-    '';
+    user?.profile_photo ?? user?.profilePhoto ?? scoped?.profile_photo ?? '';
 
   return {
+    email,
     name: initialName,
+    bipUsername: initialBipUsername,
     birthDate: initialBirthDate,
     profilePhoto: initialPhoto,
   };
@@ -67,9 +68,10 @@ export default function ProfilePage() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
 
-  const initialData = readInitialProfileData(user);
+  const initialData = readUserScopedProfile(user);
 
   const [name, setName] = useState(initialData.name);
+  const [bipUsername, setBipUsername] = useState(initialData.bipUsername);
   const [birthDate, setBirthDate] = useState(initialData.birthDate);
   const [existingPhoto, setExistingPhoto] = useState(initialData.profilePhoto);
 
@@ -97,10 +99,12 @@ export default function ProfilePage() {
   const dragStartYRef = useRef(0);
 
   useEffect(() => {
-    const synced = readInitialProfileData(user);
+    const synced = readUserScopedProfile(user);
     setName(synced.name);
+    setBipUsername(synced.bipUsername);
     setBirthDate(synced.birthDate);
     setExistingPhoto(synced.profilePhoto);
+    setHasNewImage(false);
   }, [user]);
 
   const clampOffsets = (img, activeScale) => {
@@ -314,7 +318,9 @@ export default function ProfilePage() {
     });
 
   const syncAuthProfile = (updatedFields, croppedDataUrl) => {
+    const email = String(user?.email || '').trim().toLowerCase();
     const trimmedName = name.trim();
+    const normalizedHandle = normalizeBipUsername(bipUsername);
     const resolvedPhoto =
       croppedDataUrl ||
       updatedFields?.profile_photo ||
@@ -324,10 +330,11 @@ export default function ProfilePage() {
 
     const nextUser = {
       ...(user || {}),
+      email,
       name: trimmedName || user?.name || '',
-      username: trimmedName || user?.username || '',
-      birth_date: birthDate || user?.birth_date || '',
-      birthDate: birthDate || user?.birthDate || '',
+      bip_username: normalizedHandle,
+      birth_date: birthDate || '',
+      birthDate: birthDate || '',
       profile_photo: resolvedPhoto,
       profilePhoto: resolvedPhoto,
     };
@@ -338,24 +345,36 @@ export default function ProfilePage() {
       localStorage.setItem('bip_user_profile', JSON.stringify(nextUser));
     }
 
-    localStorage.setItem('bip_user_name', nextUser.name);
-    localStorage.setItem('bip_user_birth_date', nextUser.birth_date);
-    if (resolvedPhoto) {
-      localStorage.setItem('bip_user_profile_photo', resolvedPhoto);
-      setExistingPhoto(resolvedPhoto);
-      window.userProfilePhotoUrl = resolvedPhoto;
-    }
-    if (nextUser.name) {
-      window.currentUserName = nextUser.name;
+    if (email) {
+      localStorage.setItem(`bip_profile_${email}`, JSON.stringify(nextUser));
     }
 
+    setExistingPhoto(resolvedPhoto);
     window.dispatchEvent(new CustomEvent('bipProfileUpdated', { detail: nextUser }));
   };
 
   const handleProfileSubmit = async (e) => {
     e.preventDefault();
-    setIsSaving(true);
     setStatusMessage('');
+
+    const trimmedName = name.trim();
+    const normalizedHandle = normalizeBipUsername(bipUsername);
+
+    if (!trimmedName) {
+      setStatusType('danger');
+      setStatusMessage('Please enter your name.');
+      return;
+    }
+
+    if (normalizedHandle && !isValidBipUsername(normalizedHandle)) {
+      setStatusType('danger');
+      setStatusMessage(
+        'BIP username must have 3-30 characters using only lowercase letters, numbers, dots (.) or underscores (_).'
+      );
+      return;
+    }
+
+    setIsSaving(true);
 
     try {
       const croppedBlob = await buildCroppedBlob();
@@ -367,18 +386,13 @@ export default function ProfilePage() {
           reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
           reader.readAsDataURL(croppedBlob);
         });
-
-        if (fileInputRef.current) {
-          const croppedFile = new File([croppedBlob], 'profile_photo.png', { type: 'image/png' });
-          const dataTransfer = new DataTransfer();
-          dataTransfer.items.add(croppedFile);
-          fileInputRef.current.files = dataTransfer.files;
-        }
       }
 
-      const token = localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
+      const token =
+        localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
       const formData = new FormData();
-      formData.append('name', name.trim());
+      formData.append('name', trimmedName);
+      formData.append('bip_username', normalizedHandle);
       formData.append('birth_date', birthDate);
       if (croppedBlob) {
         formData.append('profile_photo', croppedBlob, 'profile_photo.png');
@@ -391,19 +405,23 @@ export default function ProfilePage() {
         headers.Authorization = `Bearer ${token}`;
       }
 
-      let apiData = null;
-      try {
-        const res = await fetch('/api/profile', {
-          method: 'POST',
-          credentials: 'include',
-          headers,
-          body: formData,
-        });
-        if (res.ok) {
-          apiData = await res.json().catch(() => null);
-        }
-      } catch {
-        // mantém atualização local se o endpoint ainda não estiver ativo
+      const res = await fetch('/api/profile', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: formData,
+      });
+
+      const apiData = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        setStatusType('danger');
+        setStatusMessage(
+          apiData?.message ||
+            apiData?.error ||
+            'Could not save profile. Check if this BIP username is already taken.'
+        );
+        return;
       }
 
       const backendPhoto = apiData?.user?.profile_photo || apiData?.profile_photo || '';
@@ -417,6 +435,9 @@ export default function ProfilePage() {
           (croppedBlob ? 'Profile details and photo updated.' : 'Profile details updated.')
       );
       navigate('/dashboard');
+    } catch {
+      setStatusType('danger');
+      setStatusMessage('Unable to reach /api/profile right now.');
     } finally {
       setIsSaving(false);
     }
@@ -446,8 +467,8 @@ export default function ProfilePage() {
               Edit Your <span style={{ color: 'var(--accent-color)' }}>Profile</span>
             </h2>
             <p className="text-light small" style={{ opacity: 0.75 }}>
-              Update your name, birth date, and profile photo to keep your personal profile details
-              up to date.
+              Your email identifies your account. Your name can be shared, while your BIP
+              username must be unique.
             </p>
           </div>
 
@@ -465,8 +486,23 @@ export default function ProfilePage() {
           >
             <div className="row g-3">
               <div className="col-md-12 mb-3">
+                <label htmlFor="account_email" className="form-label text-light small fw-bold">
+                  Account Email
+                </label>
+                <input
+                  type="email"
+                  className="form-control"
+                  style={{ ...DARK_INPUT_STYLE, opacity: 0.75 }}
+                  id="account_email"
+                  value={user?.email || ''}
+                  readOnly
+                  disabled
+                />
+              </div>
+
+              <div className="col-md-6 mb-3">
                 <label htmlFor="name" className="form-label text-light small fw-bold">
-                  Full Name
+                  First / Display Name
                 </label>
                 <input
                   type="text"
@@ -476,8 +512,40 @@ export default function ProfilePage() {
                   name="name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Your Full Name"
+                  placeholder="e.g. Marcelo"
                 />
+              </div>
+
+              <div className="col-md-6 mb-3">
+                <label htmlFor="bip_username" className="form-label text-light small fw-bold">
+                  BIP Username (Unique)
+                </label>
+                <div className="input-group">
+                  <span
+                    className="input-group-text"
+                    style={{
+                      backgroundColor: '#1d1d1d',
+                      color: 'var(--accent-color)',
+                      borderColor: '#6c757d',
+                    }}
+                  >
+                    @
+                  </span>
+                  <input
+                    type="text"
+                    className="form-control"
+                    style={DARK_INPUT_STYLE}
+                    id="bip_username"
+                    name="bip_username"
+                    maxLength={30}
+                    value={bipUsername}
+                    onChange={(e) => setBipUsername(normalizeBipUsername(e.target.value))}
+                    placeholder="marcelo.bip"
+                  />
+                </div>
+                <div className="form-text text-muted small">
+                  Must be unique on BIP (like Instagram).
+                </div>
               </div>
 
               <div className="col-md-12 mb-3">
@@ -608,7 +676,7 @@ export default function ProfilePage() {
                 </div>
 
                 <div className="form-text text-muted small text-center mt-2">
-                  Upload a clear portrait photo for your transformation archive.
+                  Upload a clear portrait photo for your profile.
                 </div>
               </div>
             </div>
@@ -625,7 +693,7 @@ export default function ProfilePage() {
                   fontSize: '0.85rem',
                 }}
               >
-                {isSaving ? 'Saving...' : 'Save Profile & Start Tracking'}
+                {isSaving ? 'Saving...' : 'Save Profile'}
               </button>
               <button
                 type="button"

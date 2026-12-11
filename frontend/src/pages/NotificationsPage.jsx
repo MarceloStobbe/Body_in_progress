@@ -34,12 +34,22 @@ export default function NotificationsPage() {
   const [errorBanner, setErrorBanner] = useState('');
 
   const loadData = useCallback(async () => {
+    setErrorBanner('');
+    if (!user?.id) {
+      setNotifications([]);
+      setReports([]);
+      setUsers([]);
+      return;
+    }
+
     const headers = getAuthHeaders();
     try {
       const notifRes = await fetch('/api/notifications', { credentials: 'include', headers });
       if (notifRes.ok) {
         const data = await notifRes.json();
         setNotifications(Array.isArray(data) ? data : []);
+      } else {
+        setNotifications([]);
       }
 
       if (isAdmin) {
@@ -50,20 +60,33 @@ export default function NotificationsPage() {
         if (repRes.ok) {
           const repData = await repRes.json();
           setReports(Array.isArray(repData) ? repData : []);
+        } else {
+          setReports([]);
         }
         if (usrRes.ok) {
           const usrData = await usrRes.json();
           setUsers(Array.isArray(usrData) ? usrData : []);
+        } else {
+          setUsers([]);
         }
+      } else {
+        setReports([]);
+        setUsers([]);
       }
     } catch {
       setErrorBanner('Unable to load notifications.');
     }
-  }, [isAdmin]);
+  }, [isAdmin, user?.id]);
 
   useEffect(() => {
+    setNotifications([]);
+    setReports([]);
+    setUsers([]);
+    setReplyDrafts({});
+    setModerationReasons({});
+    setSelectedUserId('');
     loadData();
-  }, [loadData]);
+  }, [loadData, user?.id, isAdmin]);
 
   const handleSendNotification = async (e) => {
     e.preventDefault();
@@ -71,23 +94,27 @@ export default function NotificationsPage() {
     setErrorBanner('');
     if (!message.trim()) return;
 
-    const res = await fetch('/api/notifications', {
-      method: 'POST',
-      credentials: 'include',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
-        subject: subject.trim(),
-        category,
-        message: message.trim(),
-      }),
-    });
+    try {
+      const res = await fetch('/api/notifications', {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          subject: subject.trim(),
+          category,
+          message: message.trim(),
+        }),
+      });
 
-    if (res.ok) {
-      setSubject('');
-      setMessage('');
-      setFeedbackBanner('Message sent.');
-      loadData();
-    } else {
+      if (res.ok) {
+        setSubject('');
+        setMessage('');
+        setFeedbackBanner('Message sent.');
+        loadData();
+      } else {
+        setErrorBanner('Could not send message.');
+      }
+    } catch {
       setErrorBanner('Could not send message.');
     }
   };
@@ -98,10 +125,17 @@ export default function NotificationsPage() {
     setFeedbackBanner('');
     setErrorBanner('');
 
+    const targetRecipientId =
+      notif.sender_id && notif.sender_id !== user?.id
+        ? notif.sender_id
+        : notif.recipient_id && notif.recipient_id !== user?.id
+        ? notif.recipient_id
+        : notif.sender_id;
+
     const endpoint = isAdmin ? '/api/admin/notifications/reply' : '/api/notifications';
     const payload = isAdmin
       ? {
-          recipient_id: notif.sender_id || notif.recipient_id,
+          recipient_id: targetRecipientId,
           parent_id: notif.id,
           subject: notif.subject ? `Re: ${notif.subject}` : 'Admin reply',
           message: text,
@@ -113,30 +147,38 @@ export default function NotificationsPage() {
           message: text,
         };
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      credentials: 'include',
-      headers: getAuthHeaders(),
-      body: JSON.stringify(payload),
-    });
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      });
 
-    if (res.ok) {
-      setReplyDrafts((prev) => ({ ...prev, [notif.id]: '' }));
-      setFeedbackBanner('Reply sent.');
-      loadData();
-    } else {
+      if (res.ok) {
+        setReplyDrafts((prev) => ({ ...prev, [notif.id]: '' }));
+        setFeedbackBanner('Reply sent.');
+        loadData();
+      } else {
+        setErrorBanner('Could not send reply.');
+      }
+    } catch {
       setErrorBanner('Could not send reply.');
     }
   };
 
   const handleMarkRead = async (notifId) => {
-    const res = await fetch(`/api/notifications/${notifId}/read`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: getAuthHeaders(),
-    });
-    if (res.ok) {
-      loadData();
+    try {
+      const res = await fetch(`/api/notifications/${notifId}/read`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      if (res.ok) {
+        loadData();
+      }
+    } catch {
+      setErrorBanner('Could not update notification.');
     }
   };
 
@@ -145,24 +187,28 @@ export default function NotificationsPage() {
     setErrorBanner('');
     const reason = (moderationReasons[reportId] || defaultReason || 'Improper content').trim();
 
-    const res = await fetch(`/api/admin/reports/${reportId}/resolve`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
-        decision,
-        reason,
-      }),
-    });
+    try {
+      const res = await fetch(`/api/admin/reports/${reportId}/resolve`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          decision,
+          reason,
+        }),
+      });
 
-    if (res.ok) {
-      setFeedbackBanner(
-        decision === 'delete_content'
-          ? 'Content removed and notifications sent.'
-          : 'Report dismissed.'
-      );
-      loadData();
-    } else {
+      if (res.ok) {
+        setFeedbackBanner(
+          decision === 'delete_content'
+            ? 'Content removed and notifications sent.'
+            : 'Report dismissed.'
+        );
+        loadData();
+      } else {
+        setErrorBanner('Could not process report.');
+      }
+    } catch {
       setErrorBanner('Could not process report.');
     }
   };
@@ -173,21 +219,25 @@ export default function NotificationsPage() {
     setFeedbackBanner('');
     setErrorBanner('');
 
-    const res = await fetch(`/api/admin/users/${selectedUserId}/status`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
-        status: userActionStatus,
-        reason: userActionReason.trim() || 'Improper use',
-      }),
-    });
+    try {
+      const res = await fetch(`/api/admin/users/${selectedUserId}/status`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          status: userActionStatus,
+          reason: userActionReason.trim() || 'Improper use',
+        }),
+      });
 
-    if (res.ok) {
-      setUserActionReason('');
-      setFeedbackBanner('Account status updated and notification sent.');
-      loadData();
-    } else {
+      if (res.ok) {
+        setUserActionReason('');
+        setFeedbackBanner('Account status updated and notification sent.');
+        loadData();
+      } else {
+        setErrorBanner('Could not update account status.');
+      }
+    } catch {
       setErrorBanner('Could not update account status.');
     }
   };

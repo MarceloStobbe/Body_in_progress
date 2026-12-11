@@ -37,15 +37,12 @@ function isValidEmail(email) {
 }
 
 function applySavedUserAccentOnLogin(userObj) {
-  const identifier = (userObj?.email || userObj?.id || userObj?.username || '')
+  const identifier = (userObj?.email || userObj?.id || '')
     .toString()
     .trim()
     .toLowerCase();
   const userKey = identifier ? `BIP_accent_user_${identifier}` : 'BIP_accent_user_default';
-  const savedAccent =
-    localStorage.getItem(userKey) ||
-    localStorage.getItem('BIP_last_user_accent') ||
-    'default';
+  const savedAccent = localStorage.getItem(userKey) || 'default';
 
   if (savedAccent && savedAccent !== 'default') {
     document.body.setAttribute('data-accent', savedAccent);
@@ -59,7 +56,7 @@ function applySavedUserAccentOnLogin(userObj) {
 }
 
 export default function LoginPage() {
-  const { login } = useAuth();
+  const { login, logout } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const resetTokenFromUrl = searchParams.get('token') || '';
@@ -140,6 +137,42 @@ export default function LoginPage() {
     return () => clearInterval(interval);
   }, [lockoutUntil]);
 
+  const finalizeSession = (rawUser, accessToken, fallbackRedirect = '/dashboard') => {
+    const normalizedEmail = String(rawUser?.email || '').trim().toLowerCase();
+    let perEmailCache = {};
+    try {
+      perEmailCache = JSON.parse(localStorage.getItem(`bip_profile_${normalizedEmail}`) || '{}');
+    } catch {
+      perEmailCache = {};
+    }
+
+    const resolvedUser = {
+      ...perEmailCache,
+      ...(rawUser || {}),
+      email: normalizedEmail,
+      name: rawUser?.name || perEmailCache?.name || normalizedEmail.split('@')[0],
+      bip_username:
+        rawUser?.bip_username ||
+        rawUser?.bipUsername ||
+        perEmailCache?.bip_username ||
+        '',
+      profile_photo:
+        rawUser?.profile_photo ??
+        rawUser?.profilePhoto ??
+        perEmailCache?.profile_photo ??
+        '',
+    };
+
+    logout();
+    login({
+      user: resolvedUser,
+      access_token: accessToken || null,
+    });
+
+    applySavedUserAccentOnLogin(resolvedUser);
+    navigate(fallbackRedirect);
+  };
+
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     setLoginError('');
@@ -193,26 +226,15 @@ export default function LoginPage() {
         setLockoutUntil(0);
         setLoginPassword('');
 
-        const resolvedUser = data.user || {
-          name: data.user_name || normalizedEmail.split('@')[0],
+        const resolvedUser = {
+          ...(data.user || {}),
+          name: data.user?.name || data.user_name || normalizedEmail.split('@')[0],
           email: normalizedEmail,
-          profile_photo: data.user_profile_photo || null,
+          bip_username: data.user?.bip_username || data.bip_username || '',
+          profile_photo: data.user?.profile_photo || data.user_profile_photo || '',
         };
 
-        login({
-          user: resolvedUser,
-          access_token: data.access_token || data.token || null,
-        });
-
-        if (resolvedUser.name) {
-          window.currentUserName = resolvedUser.name;
-        }
-        if (resolvedUser.profile_photo) {
-          window.userProfilePhotoUrl = resolvedUser.profile_photo;
-        }
-
-        applySavedUserAccentOnLogin(resolvedUser);
-        navigate('/dashboard');
+        finalizeSession(resolvedUser, data.access_token || data.token || null, '/dashboard');
       } else {
         const nextAttempts = failedAttempts + 1;
         setFailedAttempts(nextAttempts);
@@ -421,22 +443,16 @@ export default function LoginPage() {
         const resolvedUser = {
           ...(data.user || {}),
           name: data.user?.name || normalizedName,
-          email: data.user?.email || normalizedEmail,
-          profile_photo: data.user?.profile_photo || data.user_profile_photo || null,
+          email: normalizedEmail,
+          bip_username: data.user?.bip_username || '',
+          profile_photo: data.user?.profile_photo || data.user_profile_photo || '',
         };
 
-        login({
-          user: resolvedUser,
-          access_token: data.access_token || data.token || null,
-        });
-
-        window.currentUserName = resolvedUser.name;
-        if (resolvedUser.profile_photo) {
-          window.userProfilePhotoUrl = resolvedUser.profile_photo;
-        }
-
-        applySavedUserAccentOnLogin(resolvedUser);
-        navigate(data.redirect_to || '/dashboard');
+        finalizeSession(
+          resolvedUser,
+          data.access_token || data.token || null,
+          data.redirect_to || '/dashboard'
+        );
       } else {
         setRegisterError(
           data.message ||
@@ -455,21 +471,13 @@ export default function LoginPage() {
   const newPasswordStrength = evaluatePasswordStrength(newPassword);
   const isLockedOut = Boolean(lockoutUntil && Date.now() < lockoutUntil);
 
-  const authScopeStyle = {
-    '--accent-color': DEFAULT_ACCENT_COLOR,
-  };
-
-  const inputStyle = {
-    backgroundColor: '#ffffff',
-    color: '#111111',
-  };
-
+  const authScopeStyle = { '--accent-color': DEFAULT_ACCENT_COLOR };
+  const inputStyle = { backgroundColor: '#ffffff', color: '#111111' };
   const eyeButtonStyle = {
     backgroundColor: '#ffffff',
     borderColor: '#6c757d',
     color: '#111111',
   };
-
   const plainActionLinkStyle = {
     background: 'transparent',
     backgroundColor: 'transparent',
@@ -482,30 +490,25 @@ export default function LoginPage() {
     textDecoration: 'underline',
     cursor: 'pointer',
   };
-
   const alertBoxStyle = {
     backgroundColor: 'rgba(130, 118, 79, 0.18)',
     border: `1px solid ${DEFAULT_ACCENT_COLOR}`,
     color: '#ffffff',
   };
-
   const successBoxStyle = {
     backgroundColor: 'rgba(130, 118, 79, 0.25)',
     border: `1px solid ${DEFAULT_ACCENT_COLOR}`,
     color: '#ffffff',
   };
-
   const tabButtonStyle = (isActive) => ({
     backgroundColor: isActive ? DEFAULT_ACCENT_COLOR : 'transparent',
     color: isActive ? '#111111' : 'var(--text-muted, #9ca3af)',
   });
-
   const submitButtonStyle = {
     backgroundColor: DEFAULT_ACCENT_COLOR,
     color: '#111111',
     border: 'none',
   };
-
   const termsCheckboxStyle = {
     backgroundColor: termsAgreed ? DEFAULT_ACCENT_COLOR : '#000000',
     borderColor: termsAgreed || termsFocused ? DEFAULT_ACCENT_COLOR : '#8a8f98',
@@ -517,10 +520,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div
-      className="row justify-content-center align-items-center py-0"
-      style={authScopeStyle}
-    >
+    <div className="row justify-content-center align-items-center py-0" style={authScopeStyle}>
       <div className="col-md-6 col-lg-5">
         <div
           className="p-4 p-md-5 rounded-4 shadow-lg auth-card-container"
@@ -575,9 +575,7 @@ export default function LoginPage() {
 
           <div className="tab-content" id="authTabsContent">
             <div
-              className={`tab-pane fade ${
-                activeTab === 'login' ? 'show active' : ''
-              }`}
+              className={`tab-pane fade ${activeTab === 'login' ? 'show active' : ''}`}
               id="login-content"
               role="tabpanel"
               aria-labelledby="login-tab"
@@ -587,21 +585,13 @@ export default function LoginPage() {
                   <h3 className="fw-bold text-light mb-4 text-center">Welcome Back</h3>
 
                   {loginSuccess && (
-                    <div
-                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
-                      role="status"
-                      style={successBoxStyle}
-                    >
+                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="status" style={successBoxStyle}>
                       {loginSuccess}
                     </div>
                   )}
 
                   {loginError && (
-                    <div
-                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
-                      role="alert"
-                      style={alertBoxStyle}
-                    >
+                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="alert" style={alertBoxStyle}>
                       {loginError}
                     </div>
                   )}
@@ -698,11 +688,7 @@ export default function LoginPage() {
                   </p>
 
                   {forgotSuccess && (
-                    <div
-                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
-                      role="status"
-                      style={successBoxStyle}
-                    >
+                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="status" style={successBoxStyle}>
                       <div>{forgotSuccess}</div>
                       {resetToken && (
                         <button
@@ -721,11 +707,7 @@ export default function LoginPage() {
                   )}
 
                   {forgotError && (
-                    <div
-                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
-                      role="alert"
-                      style={alertBoxStyle}
-                    >
+                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="alert" style={alertBoxStyle}>
                       {forgotError}
                     </div>
                   )}
@@ -785,11 +767,7 @@ export default function LoginPage() {
                   </p>
 
                   {resetError && (
-                    <div
-                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
-                      role="alert"
-                      style={alertBoxStyle}
-                    >
+                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="alert" style={alertBoxStyle}>
                       {resetError}
                     </div>
                   )}
@@ -898,9 +876,7 @@ export default function LoginPage() {
             </div>
 
             <div
-              className={`tab-pane fade ${
-                activeTab === 'register' ? 'show active' : ''
-              }`}
+              className={`tab-pane fade ${activeTab === 'register' ? 'show active' : ''}`}
               id="register-content"
               role="tabpanel"
               aria-labelledby="register-tab"
@@ -908,11 +884,7 @@ export default function LoginPage() {
               <h3 className="fw-bold text-light mb-4 text-center">Create Your Account</h3>
 
               {registerError && (
-                <div
-                  className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
-                  role="alert"
-                  style={alertBoxStyle}
-                >
+                <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="alert" style={alertBoxStyle}>
                   {registerError}
                 </div>
               )}

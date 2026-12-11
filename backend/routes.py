@@ -1,4 +1,5 @@
 import os
+import re
 import secrets
 from datetime import date, datetime, timedelta
 from flask import Blueprint, request, current_app, jsonify, url_for
@@ -7,6 +8,7 @@ from flask_jwt_extended import (
     jwt_required,
     get_jwt_identity,
 )
+from sqlalchemy.exc import IntegrityError
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from backend import db
@@ -22,6 +24,13 @@ from backend.models import (
 
 main_bp = Blueprint("main", __name__, url_prefix="/api")
 
+BIP_HANDLE_RE = re.compile(r"^[a-z0-9._]{3,30}$")
+
+
+def normalize_bip_username(raw_value):
+    cleaned = (raw_value or "").strip().lower().lstrip("@")
+    return re.sub(r"[^a-z0-9._]", "", cleaned)
+
 
 def get_authenticated_user():
     identity = get_jwt_identity()
@@ -36,13 +45,22 @@ def get_authenticated_user():
 def get_display_name(user, first_name_only=False):
     full_name = "User"
     if user:
-        if getattr(user, "username", None):
-            full_name = user.username
-        elif getattr(user, "name", None):
+        if getattr(user, "name", None):
             full_name = user.name
+        elif getattr(user, "username", None):
+            full_name = user.username
     if first_name_only and full_name and full_name != "User":
         return full_name.split()[0]
     return full_name
+
+
+def get_bip_handle(user):
+    if not user:
+        return "User"
+    handle = getattr(user, "bip_username", None)
+    if handle:
+        return handle
+    return get_display_name(user, first_name_only=True)
 
 
 def set_user_password(user, raw_password):
@@ -64,6 +82,7 @@ def serialize_user(user):
     return {
         "id": user.id,
         "username": getattr(user, "username", None),
+        "bip_username": getattr(user, "bip_username", None),
         "name": get_display_name(user, first_name_only=False),
         "first_name": get_display_name(user, first_name_only=True),
         "email": getattr(user, "email", None),
@@ -190,19 +209,14 @@ def register():
     if User.query.filter_by(email=email).first():
         return jsonify({"status": "error", "message": "Email already registered."}), 409
 
-    base_username = name
-    candidate_username = base_username
-    counter = 1
-    while User.query.filter_by(username=candidate_username).first():
-        candidate_username = f"{base_username}_{counter}"
-        counter += 1
-
     new_user = User(
-        username=candidate_username,
+        username=name,
         email=email,
         role="user",
         account_status="active",
     )
+    if hasattr(new_user, "name"):
+        new_user.name = name
     set_user_password(new_user, password)
     db.session.add(new_user)
     db.session.commit()
@@ -289,7 +303,7 @@ def me():
     return jsonify({"status": "success", "user": serialize_user(user)}), 200
 
 
-@main_bp.route("/profile", methods=["GET", "PUT", "PATCH"])
+@main_bp.route("/profile", methods=["GET", "POST", "PUT", "PATCH"])
 @jwt_required()
 def profile():
     user = get_authenticated_user()
@@ -310,9 +324,35 @@ def profile():
         db.session.commit()
         return jsonify({"status": "success", "message": "Password updated successfully!"}), 200
 
-    new_name = (data.get("name") or data.get("username") or "").strip()
+    new_name = (data.get("name") or "").strip()
     if new_name:
         user.username = new_name
+        if hasattr(user, "name"):
+            user.name = new_name
+
+    if "bip_username" in data:
+        raw_handle = data.get("bip_username")
+        if raw_handle is None or str(raw_handle).strip() == "":
+            user.bip_username = None
+        else:
+            normalized_handle = normalize_bip_username(raw_handle)
+            if not BIP_HANDLE_RE.match(normalized_handle):
+                return jsonify({
+                    "status": "error",
+                    "message": "BIP username must be 3-30 chars using lowercase letters, numbers, dots or underscores.",
+                }), 400
+
+            existing_handle_user = User.query.filter(
+                User.bip_username == normalized_handle,
+                User.id != user.id,
+            ).first()
+            if existing_handle_user:
+                return jsonify({
+                    "status": "error",
+                    "message": "This BIP username is already taken. Choose another one.",
+                }), 409
+
+            user.bip_username = normalized_handle
 
     if "birth_date" in data:
         birth_date_str = data.get("birth_date")
@@ -346,7 +386,15 @@ def profile():
         photo.save(os.path.join(upload_folder, unique_filename))
         user.profile_photo = unique_filename
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({
+            "status": "error",
+            "message": "This BIP username is already taken. Choose another one.",
+        }), 409
+
     return jsonify({
         "status": "success",
         "message": "Profile updated successfully!",
@@ -367,7 +415,7 @@ def log_water():
 @jwt_required()
 def handle_bip_posts():
     user = get_authenticated_user()
-    user_name = get_display_name(user, first_name_only=True)
+    user_handle = get_bip_handle(user)
 
     if request.method == "POST":
         media_file = request.files.get("media_file")
@@ -389,7 +437,7 @@ def handle_bip_posts():
 
         new_post = Post(
             user_id=user.id if user else None,
-            author_name=user_name,
+            author_name=user_handle,
             media_url=media_url,
             is_video=is_video,
             caption=caption,
@@ -428,7 +476,7 @@ def delete_bip_post(post_id):
 @jwt_required()
 def handle_bip_stories():
     user = get_authenticated_user()
-    user_name = get_display_name(user, first_name_only=True)
+    user_handle = get_bip_handle(user)
 
     if request.method == "POST":
         media_file = request.files.get("media_file")
@@ -450,7 +498,7 @@ def handle_bip_stories():
 
         new_story = Story(
             user_id=user.id if user else None,
-            author_name=user_name,
+            author_name=user_handle,
             media_url=media_url,
             is_video=is_video,
             caption=caption,
@@ -565,7 +613,15 @@ def handle_notifications():
         return jsonify({"status": "success", "notification": serialize_notification(notif)}), 201
 
     if user.role == "admin":
-        items = UserNotification.query.order_by(UserNotification.created_at.desc()).all()
+        items = (
+            UserNotification.query.filter(
+                (UserNotification.recipient_id == user.id)
+                | (UserNotification.sender_id == user.id)
+                | (UserNotification.recipient_id.is_(None))
+            )
+            .order_by(UserNotification.created_at.desc())
+            .all()
+        )
     else:
         items = (
             UserNotification.query.filter(

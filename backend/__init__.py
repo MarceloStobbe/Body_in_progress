@@ -15,13 +15,21 @@ def _ensure_schema_columns():
     inspector = inspect(engine)
     dialect = engine.dialect.name
 
+    created_at_col = (
+        'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'
+        if dialect != 'sqlite'
+        else 'TIMESTAMP'
+    )
+
     column_patches = {
         'users': [
             ('role', "VARCHAR(20) NOT NULL DEFAULT 'user'"),
             ('account_status', "VARCHAR(20) NOT NULL DEFAULT 'active'"),
             ('status_reason', 'TEXT'),
             ('status_updated_at', 'TIMESTAMP'),
-            ('created_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'),
+            ('birth_date', 'DATE'),
+            ('height', 'DOUBLE PRECISION'),
+            ('created_at', created_at_col),
         ],
         'posts': [
             ('user_id', 'INTEGER'),
