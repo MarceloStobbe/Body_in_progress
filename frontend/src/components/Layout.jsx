@@ -333,7 +333,7 @@ export default function Layout({ children }) {
           <div className="d-flex align-items-center justify-content-between w-100 px-2 px-sm-0 gap-2">
             <Link
               className="navbar-brand fw-bold fs-4 text-decoration-none m-0"
-              to={isAuthenticated ? '/dashboard' : '/'}
+              to={isAuthenticated ? (isAdmin ? '/notifications' : '/dashboard') : '/'}
             >
               <span className="d-inline d-sm-none" style={{ color: 'var(--accent-color)' }}>
                 BIP
@@ -593,19 +593,22 @@ export default function Layout({ children }) {
                         </div>
                       </li>
 
-                      <li>
-                        <Link
-                          className="dropdown-item py-2 d-flex align-items-center gap-2"
-                          to="/dashboard"
-                          onClick={() => setUserOpen(false)}
-                        >
-                          <i
-                            className="bi bi-speedometer2"
-                            style={{ color: 'var(--accent-color)' }}
-                          ></i>
-                          Dashboard
-                        </Link>
-                      </li>
+                      {!isAdmin && (
+                        <li>
+                          <Link
+                            className="dropdown-item py-2 d-flex align-items-center gap-2"
+                            to="/dashboard"
+                            onClick={() => setUserOpen(false)}
+                          >
+                            <i
+                              className="bi bi-speedometer2"
+                              style={{ color: 'var(--accent-color)' }}
+                            ></i>
+                            Dashboard
+                          </Link>
+                        </li>
+                      )}
+
                       <li>
                         <Link
                           className="dropdown-item py-2 d-flex align-items-center gap-2"
@@ -619,84 +622,105 @@ export default function Layout({ children }) {
                           {isAdmin ? 'Admin Board' : 'Notifications'}
                         </Link>
                       </li>
-                      <li>
-                        <Link
-                          className="dropdown-item py-2 d-flex align-items-center gap-2"
-                          to="/workout"
-                          onClick={() => setUserOpen(false)}
-                        >
-                          <i
-                            className="bi bi-activity"
-                            style={{ color: 'var(--accent-color)' }}
-                          ></i>
-                          Workout Center
-                        </Link>
-                      </li>
-                      <li>
-                        <Link
-                          className="dropdown-item py-2 d-flex align-items-center gap-2"
-                          to="/body"
-                          onClick={() => setUserOpen(false)}
-                        >
-                          <i
-                            className="bi bi-rulers"
-                            style={{ color: 'var(--accent-color)' }}
-                          ></i>
-                          Body Metrics
-                        </Link>
-                      </li>
-                      <li>
-                        <Link
-                          className="dropdown-item py-2 d-flex align-items-center gap-2"
-                          to="/sleep"
-                          onClick={() => setUserOpen(false)}
-                        >
-                          <i
-                            className="bi bi-moon-stars"
-                            style={{ color: 'var(--accent-color)' }}
-                          ></i>
-                          Sleep & Recovery
-                        </Link>
-                      </li>
-                      <li>
-                        <Link
-                          className="dropdown-item py-2 d-flex align-items-center gap-2"
-                          to="/water"
-                          onClick={() => setUserOpen(false)}
-                        >
-                          <i
-                            className="bi bi-droplet-half"
-                            style={{ color: 'var(--accent-color)' }}
-                          ></i>
-                          Water Tracker
-                        </Link>
-                      </li>
-                      <li>
-                        <Link
-                          className="dropdown-item py-2 d-flex align-items-center gap-2"
-                          to="/progress"
-                          onClick={() => setUserOpen(false)}
-                        >
-                          <i
-                            className="bi bi-graph-up-arrow"
-                            style={{ color: 'var(--accent-color)' }}
-                          ></i>
-                          Progress
-                        </Link>
-                      </li>
-                      <li>
-                        <Link
-                          className="dropdown-item py-2 d-flex align-items-center gap-2"
-                          to="/playlist"
-                          onClick={() => setUserOpen(false)}
-                        >
-                          <i
-                            className="bi bi-music-note-beamed"
-                            style={{ color: 'var(--accent-color)' }}
-                          ></i>
-                          Training Playlist
-                        </Link>
-                      </li>
+
+                      {isAdmin && (
+                        <li>
+                          <Link
+                            className="dropdown-item py-2 d-flex align-items-center gap-2"
+                            to="/bip"
+                            onClick={() => setUserOpen(false)}
+                          >
+                            <i
+                              className="bi bi-people-fill"
+                              style={{ color: 'var(--accent-color)' }}
+                            ></i>
+                            BIP Social Feed
+                          </Link>
+                        </li>
+                      )}
+
+                      {!isAdmin && (
+                        <>
+                          <li>
+                            <Link
+                              className="dropdown-item py-2 d-flex align-items-center gap-2"
+                              to="/workout"
+                              onClick={() => setUserOpen(false)}
+                            >
+                              <i
+                                className="bi bi-activity"
+                                style={{ color: 'var(--accent-color)' }}
+                              ></i>
+                              Workout Center
+                            </Link>
+                          </li>
+                          <li>
+                            <Link
+                              className="dropdown-item py-2 d-flex align-items-center gap-2"
+                              to="/body"
+                              onClick={() => setUserOpen(false)}
+                            >
+                              <i
+                                className="bi bi-rulers"
+                                style={{ color: 'var(--accent-color)' }}
+                              ></i>
+                              Body Metrics
+                            </Link>
+                          </li>
+                          <li>
+                            <Link
+                              className="dropdown-item py-2 d-flex align-items-center gap-2"
+                              to="/sleep"
+                              onClick={() => setUserOpen(false)}
+                            >
+                              <i
+                                className="bi bi-moon-stars"
+                                style={{ color: 'var(--accent-color)' }}
+                              ></i>
+                              Sleep & Recovery
+                            </Link>
+                          </li>
+                          <li>
+                            <Link
+                              className="dropdown-item py-2 d-flex align-items-center gap-2"
+                              to="/water"
+                              onClick={() => setUserOpen(false)}
+                            >
+                              <i
+                                className="bi bi-droplet-half"
+                                style={{ color: 'var(--accent-color)' }}
+                              ></i>
+                              Water Tracker
+                            </Link>
+                          </li>
+                          <li>
+                            <Link
+                              className="dropdown-item py-2 d-flex align-items-center gap-2"
+                              to="/progress"
+                              onClick={() => setUserOpen(false)}
+                            >
+                              <i
+                                className="bi bi-graph-up-arrow"
+                                style={{ color: 'var(--accent-color)' }}
+                              ></i>
+                              Progress
+                            </Link>
+                          </li>
+                          <li>
+                            <Link
+                              className="dropdown-item py-2 d-flex align-items-center gap-2"
+                              to="/playlist"
+                              onClick={() => setUserOpen(false)}
+                            >
+                              <i
+                                className="bi bi-music-note-beamed"
+                                style={{ color: 'var(--accent-color)' }}
+                              ></i>
+                              Training Playlist
+                            </Link>
+                          </li>
+                        </>
+                      )}
 
                       <li>
                         <hr className="dropdown-divider border-secondary" />

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 const CORE_MODULES = [
@@ -52,7 +52,7 @@ function getConfiguredRoutineCount() {
       return Math.min(8, Math.max(1, routines.length));
     }
   } catch {
-  
+    return 1;
   }
   return 1;
 }
@@ -133,7 +133,7 @@ function readDashboardMetrics() {
       }
     }
   } catch {
-  
+    weightDisplay = '-- kg';
   }
 
   let sleepDisplay = '-- hrs';
@@ -236,6 +236,10 @@ export default function DashboardPage() {
   };
 
   const metrics = useMemo(() => readDashboardMetrics(), []);
+
+  if (user?.role === 'admin') {
+    return <Navigate to="/notifications" replace />;
+  }
 
   const rawName =
     user?.first_name ||
