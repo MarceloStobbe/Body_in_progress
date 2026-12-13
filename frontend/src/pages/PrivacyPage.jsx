@@ -1,51 +1,107 @@
 const PRIVACY_SECTIONS = [
   {
-    id: 'local-storage',
-    icon: 'bi-server',
-    title: '1. Local Data Storage & Session State',
+    id: 'account-profile-data',
+    icon: 'bi-person-vcard-fill',
+    title: '1. Account, Profile & Identity Information',
     paragraphs: [
       <>
-        Body in Progress (BIP) operates securely on your browser. All your custom workout logs,
-        profile parameters, configuration states, and media preferences are maintained locally using{' '}
-        <code className="text-warning">localStorage</code>. Your active session state is seamlessly
-        preserved across all page transitions.
+        When you create and use an account on Body in Progress (BIP), your account and profile
+        data—such as your name, email address, unique{' '}
+        <code className="text-warning">@bip_username</code> handle, profile photo, birth date,
+        height, and visual theme preferences—are stored in the platform&apos;s cloud database on{' '}
+        <strong style={{ color: 'var(--accent-color)' }}>Neon</strong>.
+      </>,
+      <>
+        Your password is stored using cryptographic hashing rather than plain text, and password
+        recovery relies on time-limited, single-use reset tokens. Your{' '}
+        <code className="text-warning">@bip_username</code> and profile avatar may be visible to
+        other users when you interact or publish content within BIP.
       </>,
     ],
   },
   {
-    id: 'preferences-themes',
-    icon: 'bi-sliders',
-    title: '2. User Preferences & Themes',
+    id: 'neon-cloud-storage',
+    icon: 'bi-database-fill-check',
+    title: '2. Cloud Database Storage (Neon) & Session State',
     paragraphs: [
       <>
-        Your visual preferences (such as Light/Dark theme settings, accent colors, and module opt-in
-        toggles like the Training Playlist &amp; Audio Hub configuration) are saved locally to ensure a
-        consistent UI/UX experience without tracking your identity.
+        Body in Progress (BIP) does not rely on browser <code className="text-warning">localStorage</code>{' '}
+        as a storage system. All persistent platform storage—including user accounts, profile
+        configurations, posts, stories, blocks, reports, notifications, and administrative audit
+        logs—is managed through <strong style={{ color: 'var(--accent-color)' }}>Neon</strong>.
+      </>,
+      <>
+        Your browser only handles temporary session/authentication state (such as access tokens and
+        active view state in memory) so you can remain authenticated and navigate smoothly across
+        pages while communicating with the backend and Neon database.
       </>,
     ],
   },
   {
-    id: 'third-party-media',
+    id: 'posts-stories-lifecycle',
+    icon: 'bi-images',
+    title: '3. Posts, Stories (24h Lifecycle) & Interactions',
+    paragraphs: [
+      <>
+        Publications (posts) and stories created in BIP may include square-formatted (1:1) photos
+        or videos, captions, selected music metadata, and interaction records such as likes,
+        comments, follow states, and activity records stored in Neon.
+      </>,
+      <>
+        Stories are designed to remain active for up to 24 hours before expiring from active
+        viewing feeds. When a post or story is deleted by you or removed during moderation, it is
+        marked as deleted and hidden from active feeds rather than shown publicly.
+      </>,
+    ],
+  },
+  {
+    id: 'blocking-safety-moderation',
+    icon: 'bi-shield-exclamation',
+    title: '4. Bilateral Blocking, Reports & Moderation Records',
+    paragraphs: [
+      <>
+        To protect user safety and boundaries, BIP supports bilateral user blocking: when a block
+        is active between two accounts, content from the blocked or blocking account is filtered out
+        in both directions across posts and stories.
+      </>,
+      <>
+        When you submit a content report, send feedback or complaints, or receive administrative
+        notifications, BIP records relevant context (such as target type, target identifier, reason,
+        details, message history, and moderation status) in Neon so administrators can review
+        reports, communicate resolutions, and maintain audit logs of administrative actions.
+      </>,
+    ],
+  },
+  {
+    id: 'third-party-services',
     icon: 'bi-broadcast',
-    title: '3. Third-Party Media & Audio Streams',
+    title: '5. Third-Party Media, Music Search & External Streams',
     paragraphs: [
       <>
-        When utilizing the Training Playlist &amp; Audio Hub feature, direct audio streams (radio
-        feeds) are loaded via HTML5 audio elements directly from their respective public
-        broadcasters, utilizing standard network requests handled by third-party content delivery
-        networks (CDNs).
+        When searching for songs or artists to attach to a post or story, BIP queries external
+        music catalog search endpoints and may load audio preview streams or radio/media feeds
+        hosted by third-party providers and content delivery networks (CDNs).
+      </>,
+      <>
+        Requests made directly to external media or music endpoints are governed by those
+        third parties&apos; own technical delivery and privacy practices.
       </>,
     ],
   },
   {
-    id: 'data-security',
+    id: 'security-user-control',
     icon: 'bi-shield-check',
-    title: '4. Data Security & Control',
+    title: '6. Security Measures & Your Controls',
     paragraphs: [
       <>
-        You retain total ownership and control over your data. You can clear or reset your stored
-        application configurations or sign out at any time directly through the application interface
-        or your browser settings.
+        BIP applies authentication checks, role-based access controls for administrative
+        endpoints, and input validation to help safeguard accounts, Neon database records, and
+        platform integrity. No online service can guarantee absolute security, so you should use a
+        strong password and keep your credentials private.
+      </>,
+      <>
+        You can update your profile details and password, edit captions, delete your own posts or
+        stories, manage notifications, block users when needed, and sign out at any time.
       </>,
     ],
   },
@@ -75,7 +131,8 @@ export default function PrivacyPage() {
           </div>
           <h3 className="fw-bold theme-text-title mb-1 text-light-adapt">Privacy Policy</h3>
           <p className="small theme-text-sub text-light-adapt">
-            How your training data, preferences, and local information are secured.
+            Last updated: December 13, 2026 — How your account, Neon cloud storage, posts,
+            stories, and safety controls work in Body in Progress.
           </p>
         </div>
 
@@ -95,7 +152,7 @@ export default function PrivacyPage() {
                   <p
                     key={pIndex}
                     className={`small theme-text-sub text-light-adapt lh-base ${
-                      isLast && pIndex === section.paragraphs.length - 1 ? 'mb-0' : ''
+                      isLast && pIndex === section.paragraphs.length - 1 ? 'mb-0' : 'mb-2'
                     }`}
                   >
                     {content}

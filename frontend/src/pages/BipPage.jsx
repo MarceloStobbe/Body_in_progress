@@ -6,6 +6,8 @@ const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000/api')
   ''
 );
 
+const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+
 function getAuthHeaders(includeJson = true) {
   const token =
     localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
@@ -55,6 +57,20 @@ function resolveMediaSrc(rawUrl) {
     return rawUrl;
   }
   return `${API_ORIGIN}/static/uploads/bip_media/${rawUrl}`;
+}
+
+function parseStoryTimestamp(story) {
+  const rawDate = story?.created_at || story?.createdAt;
+  if (!rawDate) return null;
+  const parsed = new Date(String(rawDate).replace(' ', 'T'));
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.getTime();
+}
+
+function isStoryWithin24Hours(story) {
+  const ts = parseStoryTimestamp(story);
+  if (!ts) return false;
+  return Date.now() - ts <= STORY_TTL_MS;
 }
 
 function formatSimpleDate(dateString) {
@@ -157,6 +173,7 @@ export default function BipPage() {
   const [theme, setTheme] = useState(() => readActiveTheme());
   const [accountKey, setAccountKey] = useState(() => getAccountScopeKey());
   const [profileSnapshot, setProfileSnapshot] = useState(() => readActiveProfile());
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
 
   useEffect(() => {
     setTheme(readActiveTheme());
@@ -198,6 +215,11 @@ export default function BipPage() {
     return String(raw).trim() || 'User';
   }, [profileSnapshot, accountKey]);
 
+  const currentUserInitial = useMemo(() => {
+    const letter = currentUserHandle.trim().charAt(0);
+    return letter ? letter.toUpperCase() : 'U';
+  }, [currentUserHandle]);
+
   const userPhotoUrl = useMemo(() => {
     const raw =
       profileSnapshot?.profile_photo ||
@@ -206,22 +228,39 @@ export default function BipPage() {
     return raw ? resolveMediaSrc(raw) : '';
   }, [profileSnapshot, accountKey]);
 
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [userPhotoUrl, accountKey]);
+
+  const hasValidUserPhoto = Boolean(userPhotoUrl) && !avatarLoadError;
+
   const postsStorageKey = `bip_posts_history_${accountKey}`;
   const storiesStorageKey = `bip_stories_history_${accountKey}`;
 
   const [stories, setStories] = useState(() =>
-    readStoredList(`bip_stories_history_${getAccountScopeKey()}`, [])
+    readStoredList(`bip_stories_history_${getAccountScopeKey()}`, []).filter(isStoryWithin24Hours)
   );
 
   const [posts, setPosts] = useState(() =>
     readStoredList(`bip_posts_history_${getAccountScopeKey()}`, [])
   );
 
+  const [blockedUserIds, setBlockedUserIds] = useState([]);
+  const [blockedUsernames, setBlockedUsernames] = useState([]);
+
   useEffect(() => {
     localStorage.removeItem('bip_posts_history');
     localStorage.removeItem('bip_stories_history');
-    setStories(readStoredList(storiesStorageKey, []));
+    const freshStories = readStoredList(storiesStorageKey, []).filter(isStoryWithin24Hours);
+    setStories(freshStories);
+    try {
+      localStorage.setItem(storiesStorageKey, JSON.stringify(freshStories));
+    } catch {
+      // ignore storage quota errors
+    }
     setPosts(readStoredList(postsStorageKey, []));
+    setBlockedUserIds([]);
+    setBlockedUsernames([]);
     setCurrentTab('home');
     setFollowingState({});
     setLikedState({});
@@ -232,7 +271,7 @@ export default function BipPage() {
     setActivities([]);
   }, [accountKey, postsStorageKey, storiesStorageKey]);
 
-  useEffect(() => {
+  const refreshBipData = useCallback(() => {
     const headers = getAuthHeaders(false);
     if (!headers.Authorization) return;
 
@@ -243,19 +282,63 @@ export default function BipPage() {
       fetch('/api/bip/stories', { credentials: 'include', headers }).then((r) =>
         r.ok ? r.json() : null
       ),
+      fetch('/api/bip/users/blocked', { credentials: 'include', headers }).then((r) =>
+        r.ok ? r.json() : null
+      ),
     ])
-      .then(([serverPosts, serverStories]) => {
+      .then(([serverPosts, serverStories, blockedData]) => {
+        const idsSet = new Set();
+        const namesSet = new Set();
+
+        if (blockedData) {
+          (blockedData.blocked_users || []).forEach((u) => {
+            if (u?.id !== undefined && u?.id !== null) idsSet.add(String(u.id));
+            if (u?.username) namesSet.add(String(u.username).trim().toLowerCase());
+          });
+          (blockedData.blocked_by_users || []).forEach((u) => {
+            if (u?.id !== undefined && u?.id !== null) idsSet.add(String(u.id));
+            if (u?.username) namesSet.add(String(u.username).trim().toLowerCase());
+          });
+        }
+
+        setBlockedUserIds(Array.from(idsSet));
+        setBlockedUsernames(Array.from(namesSet));
+
         if (Array.isArray(serverPosts)) {
-          const activePosts = serverPosts.filter((p) => !p.is_deleted);
+          const activePosts = serverPosts.filter((p) => {
+            if (p.is_deleted) return false;
+            const pid = p.user_id !== undefined && p.user_id !== null ? String(p.user_id) : '';
+            const pauthor = String(p.author_name || '').trim().toLowerCase();
+            return !idsSet.has(pid) && (!pauthor || !namesSet.has(pauthor));
+          });
           setPosts(activePosts);
         }
+
         if (Array.isArray(serverStories)) {
-          const activeStories = serverStories.filter((s) => !s.is_deleted);
+          const activeStories = serverStories.filter((s) => {
+            if (s.is_deleted) return false;
+            if (!isStoryWithin24Hours(s)) return false;
+            const sid = s.user_id !== undefined && s.user_id !== null ? String(s.user_id) : '';
+            const sauthor = String(s.author_name || '').trim().toLowerCase();
+            return !idsSet.has(sid) && (!sauthor || !namesSet.has(sauthor));
+          });
           setStories(activeStories);
         }
       })
       .catch(() => {});
-  }, [accountKey]);
+  }, []);
+
+  useEffect(() => {
+    refreshBipData();
+  }, [accountKey, refreshBipData]);
+
+  useEffect(() => {
+    const pruneExpiredStories = () => {
+      setStories((prev) => prev.filter(isStoryWithin24Hours));
+    };
+    const timer = setInterval(pruneExpiredStories, 60000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     try {
@@ -267,7 +350,8 @@ export default function BipPage() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(storiesStorageKey, JSON.stringify(stories));
+      const validStories = stories.filter(isStoryWithin24Hours);
+      localStorage.setItem(storiesStorageKey, JSON.stringify(validStories));
     } catch {
       return;
     }
@@ -311,10 +395,16 @@ export default function BipPage() {
 
   const [deleteTarget, setDeleteTarget] = useState({ type: null, id: null });
 
-  const [reportTarget, setReportTarget] = useState({ type: null, id: null });
+  const [reportTarget, setReportTarget] = useState({
+    type: null,
+    id: null,
+    authorId: null,
+    authorName: '',
+  });
   const [reportReason, setReportReason] = useState('Inappropriate content');
   const [reportDetails, setReportDetails] = useState('');
   const [reportStatusMsg, setReportStatusMsg] = useState('');
+  const [blockOnReport, setBlockOnReport] = useState(false);
 
   const [feedAudioEnabled, setFeedAudioEnabled] = useState(false);
   const [playingFeedPostId, setPlayingFeedPostId] = useState(null);
@@ -381,7 +471,7 @@ export default function BipPage() {
     if (!el) return { width: 420, height: 420 };
     const rect = el.getBoundingClientRect();
     const w = Math.max(120, Math.round(rect.width || el.clientWidth || 420));
-    const h = Math.max(120, Math.round(rect.height || el.clientHeight || w));
+    const h = w;
     setContainerSize({ width: w, height: h });
     return { width: w, height: h };
   }, []);
@@ -608,12 +698,37 @@ export default function BipPage() {
     return () => controller.abort();
   }, [musicSearchQuery, selectedMusicTrack]);
 
+  const isUserBlocked = useCallback(
+    (userId, username) => {
+      const idStr = userId !== undefined && userId !== null ? String(userId) : '';
+      const nameStr = String(username || '').trim().toLowerCase();
+      return (
+        (idStr && blockedUserIds.includes(idStr)) ||
+        (nameStr && blockedUsernames.includes(nameStr))
+      );
+    },
+    [blockedUserIds, blockedUsernames]
+  );
+
   const visiblePosts = useMemo(() => {
+    const filtered = posts.filter((p) => !isUserBlocked(p.user_id, p.author_name));
     if (currentTab === 'following') {
-      return posts.filter((p) => followingState[p.author_name] === true);
+      return filtered.filter((p) => followingState[p.author_name] === true);
     }
-    return posts;
-  }, [posts, currentTab, followingState]);
+    return filtered;
+  }, [posts, currentTab, followingState, isUserBlocked]);
+
+  const visibleStories = useMemo(() => {
+    return stories.filter(
+      (s) => isStoryWithin24Hours(s) && !isUserBlocked(s.user_id, s.author_name)
+    );
+  }, [stories, isUserBlocked]);
+
+  useEffect(() => {
+    if (currentStoryIndex >= visibleStories.length) {
+      setCurrentStoryIndex(0);
+    }
+  }, [visibleStories.length, currentStoryIndex]);
 
   const activateFeedMediaBox = useCallback(
     (postId, forcePlay) => {
@@ -816,7 +931,7 @@ export default function BipPage() {
         media_url: uploadedMediaUrl,
         created_at: nowIso,
       };
-      setStories((prev) => [createdStory, ...prev]);
+      setStories((prev) => [createdStory, ...prev.filter(isStoryWithin24Hours)]);
       setActivities((prev) => [
         { id: Date.now(), type: 'general', text: 'Created a new story', time: 'Just now' },
         ...prev,
@@ -1002,7 +1117,7 @@ export default function BipPage() {
   };
 
   const openStoryViewerAt = (index = 0) => {
-    if (stories.length === 0) return;
+    if (visibleStories.length === 0) return;
     silenceAllFeedMedia(null);
     stopActiveStoryAudio();
     setOpenStoryMenu(false);
@@ -1013,7 +1128,7 @@ export default function BipPage() {
   };
 
   const handleToggleStoryAudio = () => {
-    const targetStory = stories[currentStoryIndex];
+    const targetStory = visibleStories[currentStoryIndex];
     const audioEl = storyAudioRef.current;
     const videoEl = storyVideoRef.current;
 
@@ -1056,7 +1171,7 @@ export default function BipPage() {
   const handleNextStory = () => {
     stopActiveStoryAudio();
     setOpenStoryMenu(false);
-    if (currentStoryIndex < stories.length - 1) {
+    if (currentStoryIndex < visibleStories.length - 1) {
       setCurrentStoryIndex((prev) => prev + 1);
     } else if (storyViewerModalRef.current) {
       const inst = Modal.getInstance(storyViewerModalRef.current);
@@ -1073,13 +1188,14 @@ export default function BipPage() {
     }
   };
 
-  const openReportModal = (type, id) => {
+  const openReportModal = (type, id, authorId = null, authorName = '') => {
     setOpenPostMenuId(null);
     setOpenStoryMenu(false);
-    setReportTarget({ type, id });
+    setReportTarget({ type, id, authorId, authorName });
     setReportReason('Inappropriate content');
     setReportDetails('');
     setReportStatusMsg('');
+    setBlockOnReport(false);
     if (reportModalRef.current) {
       Modal.getOrCreateInstance(reportModalRef.current).show();
     }
@@ -1102,8 +1218,23 @@ export default function BipPage() {
         }),
       });
 
+      if (blockOnReport && (reportTarget.authorId || reportTarget.authorName)) {
+        await fetch('/api/bip/users/block', {
+          method: 'POST',
+          credentials: 'include',
+          headers: getAuthHeaders(true),
+          body: JSON.stringify({
+            blocked_user_id: reportTarget.authorId,
+            blocked_username: reportTarget.authorName,
+          }),
+        }).catch(() => {});
+        refreshBipData();
+      }
+
       if (res.ok) {
-        setReportStatusMsg('Report submitted.');
+        setReportStatusMsg(
+          blockOnReport ? 'Report submitted and user blocked.' : 'Report submitted.'
+        );
         setTimeout(() => {
           if (reportModalRef.current) {
             const inst = Modal.getInstance(reportModalRef.current);
@@ -1126,15 +1257,15 @@ export default function BipPage() {
 
     if (deleteTarget.type === 'story') {
       stopActiveStoryAudio();
-      const targetStory = stories[currentStoryIndex];
+      const targetStory = visibleStories[currentStoryIndex];
       if (targetStory?.id) {
         fetch(`/api/bip/stories/${targetStory.id}`, {
           method: 'DELETE',
           credentials: 'include',
           headers: getAuthHeaders(true),
         }).catch(() => {});
+        setStories((prev) => prev.filter((s) => String(s.id) !== String(targetStory.id)));
       }
-      setStories((prev) => prev.filter((_, idx) => idx !== currentStoryIndex));
       setActivities((prev) => [
         { id: Date.now(), type: 'general', text: 'Deleted a story', time: 'Just now' },
         ...prev,
@@ -1249,7 +1380,7 @@ export default function BipPage() {
     activateFeedMediaBox(postId, true);
   };
 
-  const activeStory = stories[currentStoryIndex] || null;
+  const activeStory = visibleStories[currentStoryIndex] || null;
   const activeStoryMusicUrl =
     activeStory?.music_preview_url || activeStory?.musicPreviewUrl || '';
   const previewMediaStyle = getTransformCss(
@@ -1306,11 +1437,12 @@ export default function BipPage() {
                 border: '2px dashed var(--accent-color)',
               }}
             >
-              {userPhotoUrl ? (
+              {hasValidUserPhoto ? (
                 <img
                   src={userPhotoUrl}
-                  alt="Story"
+                  alt=""
                   className="rounded-circle w-100 h-100 object-fit-cover"
+                  onError={() => setAvatarLoadError(true)}
                 />
               ) : (
                 <div
@@ -1320,7 +1452,7 @@ export default function BipPage() {
                     color: 'var(--accent-color)',
                   }}
                 >
-                  {currentUserHandle[0]}
+                  {currentUserInitial}
                 </div>
               )}
               <div
@@ -1350,7 +1482,7 @@ export default function BipPage() {
             </small>
           </div>
 
-          {stories.length > 0 && (
+          {visibleStories.length > 0 && (
             <div
               className="text-center flex-shrink-0"
               id="userActiveStoryItem"
@@ -1367,15 +1499,18 @@ export default function BipPage() {
                 }}
               >
                 <div className="rounded-circle p-0.5 w-100 h-100 overflow-hidden bg-dark d-flex align-items-center justify-content-center">
-                  {stories[0].media_url || stories[0].mediaUrl ? (
+                  {visibleStories[0].media_url || visibleStories[0].mediaUrl ? (
                     <img
-                      src={resolveMediaSrc(stories[0].media_url || stories[0].mediaUrl)}
-                      alt="Active Story"
+                      src={resolveMediaSrc(visibleStories[0].media_url || visibleStories[0].mediaUrl)}
+                      alt=""
                       className="rounded-circle w-100 h-100 object-fit-cover"
                     />
                   ) : (
                     <span className="fw-bold text-light" style={{ fontSize: '0.85rem' }}>
-                      {currentUserHandle[0]}
+                      {String(visibleStories[0].author_name || currentUserInitial)
+                        .trim()
+                        .charAt(0)
+                        .toUpperCase()}
                     </span>
                   )}
                 </div>
@@ -1388,7 +1523,7 @@ export default function BipPage() {
                   ...primaryTextStyle,
                 }}
               >
-                {stories[0].author_name || currentUserHandle}
+                {visibleStories[0].author_name || currentUserHandle}
               </small>
             </div>
           )}
@@ -1525,14 +1660,17 @@ export default function BipPage() {
                           ...primaryTextStyle,
                         }}
                       >
-                        {isSelfPost && userPhotoUrl ? (
+                        {isSelfPost && hasValidUserPhoto ? (
                           <img
                             src={userPhotoUrl}
-                            alt="Profile"
+                            alt=""
                             className="w-100 h-100 object-fit-cover"
+                            onError={() => setAvatarLoadError(true)}
                           />
                         ) : (
-                          <span style={{ color: 'var(--accent-color)' }}>{authorName[0]}</span>
+                          <span style={{ color: 'var(--accent-color)' }}>
+                            {String(authorName).trim().charAt(0).toUpperCase()}
+                          </span>
                         )}
                       </div>
                       <div className="d-flex flex-column justify-content-center">
@@ -1638,7 +1776,9 @@ export default function BipPage() {
                           <button
                             type="button"
                             className="w-100 text-start btn btn-sm border-0 bg-transparent px-3 py-2 d-flex align-items-center gap-2 text-warning"
-                            onClick={() => openReportModal('post', currentId)}
+                            onClick={() =>
+                              openReportModal('post', currentId, post.user_id, authorName)
+                            }
                           >
                             <i className="bi bi-flag-fill"></i>
                             <span>Report Post</span>
@@ -1684,7 +1824,7 @@ export default function BipPage() {
                       ) : (
                         <img
                           src={mediaSrc}
-                          alt="Post media"
+                          alt=""
                           className="w-100 h-100 object-fit-cover position-absolute"
                           style={{ top: 0, left: 0 }}
                         />
@@ -2224,8 +2364,8 @@ export default function BipPage() {
                           }}
                         />
                         <small className="d-block" style={{ fontSize: '0.72rem', ...mutedTextStyle }}>
-                          <i className="bi bi-info-circle me-1"></i> Drag media in the preview box
-                          to reposition.
+                          <i className="bi bi-info-circle me-1"></i> Drag media in the square preview
+                          box to reposition.
                         </small>
                       </div>
                     )}
@@ -2260,11 +2400,11 @@ export default function BipPage() {
                         ...mutedTextStyle,
                       }}
                     >
-                      Live Preview
+                      Live Square Preview (1:1)
                     </span>
                     <div
-                      className="card rounded-4 border overflow-hidden shadow-sm"
-                      style={surfaceStyle}
+                      className="card rounded-4 border overflow-hidden shadow-sm mx-auto"
+                      style={{ ...surfaceStyle, maxWidth: '440px' }}
                     >
                       <div
                         className="p-2 px-3 d-flex align-items-center justify-content-between border-bottom"
@@ -2285,15 +2425,16 @@ export default function BipPage() {
                               ...primaryTextStyle,
                             }}
                           >
-                            {userPhotoUrl ? (
+                            {hasValidUserPhoto ? (
                               <img
                                 src={userPhotoUrl}
-                                alt="Profile"
+                                alt=""
                                 className="w-100 h-100 object-fit-cover"
+                                onError={() => setAvatarLoadError(true)}
                               />
                             ) : (
                               <span style={{ color: 'var(--accent-color)' }}>
-                                {currentUserHandle[0]}
+                                {currentUserInitial}
                               </span>
                             )}
                           </div>
@@ -2358,7 +2499,6 @@ export default function BipPage() {
                         className="bg-black d-flex align-items-center justify-content-center overflow-hidden position-relative w-100"
                         style={{
                           aspectRatio: '1 / 1',
-                          maxHeight: '440px',
                           fontSize: '0.85rem',
                           cursor: uploadedMediaUrl ? 'grab' : 'default',
                           touchAction: 'none',
@@ -2392,7 +2532,7 @@ export default function BipPage() {
                           <img
                             id="transformableMedia"
                             src={uploadedMediaUrl}
-                            alt="Preview"
+                            alt=""
                             className="position-absolute"
                             style={previewMediaStyle}
                             draggable={false}
@@ -2489,19 +2629,23 @@ export default function BipPage() {
               <div className="d-flex align-items-center justify-content-between mb-2">
                 <div className="d-flex align-items-center gap-2">
                   <div
-                    className="rounded-circle overflow-hidden border border-light"
+                    className="rounded-circle overflow-hidden border border-light d-flex align-items-center justify-content-center"
                     style={{ width: '34px', height: '34px' }}
                   >
-                    <div id="viewerUserAvatarContainer" className="w-100 h-100">
-                      {userPhotoUrl ? (
+                    <div
+                      id="viewerUserAvatarContainer"
+                      className="w-100 h-100 d-flex align-items-center justify-content-center"
+                    >
+                      {hasValidUserPhoto ? (
                         <img
                           src={userPhotoUrl}
-                          alt="User"
+                          alt=""
                           className="w-100 h-100 object-fit-cover"
+                          onError={() => setAvatarLoadError(true)}
                         />
                       ) : (
-                        <div className="w-100 h-100 bg-secondary d-flex align-items-center justify-content-center text-xs text-light">
-                          {currentUserHandle[0]}
+                        <div className="w-100 h-100 bg-secondary d-flex align-items-center justify-content-center text-xs text-light fw-bold">
+                          {currentUserInitial}
                         </div>
                       )}
                     </div>
@@ -2545,7 +2689,14 @@ export default function BipPage() {
                         <button
                           type="button"
                           className="w-100 text-start btn btn-sm border-0 bg-transparent px-3 py-2 text-warning d-flex align-items-center gap-2"
-                          onClick={() => openReportModal('story', activeStory?.id)}
+                          onClick={() =>
+                            openReportModal(
+                              'story',
+                              activeStory?.id,
+                              activeStory?.user_id,
+                              activeStory?.author_name
+                            )
+                          }
                         >
                           <i className="bi bi-flag-fill"></i>
                           <span>Report Story</span>
@@ -2579,7 +2730,7 @@ export default function BipPage() {
                 style={{
                   color: '#d4d4d8',
                   aspectRatio: '1 / 1',
-                  maxHeight: '460px',
+                  maxHeight: '420px',
                 }}
               >
                 {activeStory ? (
@@ -2597,14 +2748,14 @@ export default function BipPage() {
                     ) : (
                       <img
                         src={resolveMediaSrc(activeStory.media_url || activeStory.mediaUrl)}
-                        alt="Story"
+                        alt=""
                         className="w-100 h-100 object-fit-cover position-absolute"
                         style={{ top: 0, left: 0 }}
                       />
                     )}
                   </>
                 ) : (
-                  <span className="small">Loading story...</span>
+                  <span className="small">No active story</span>
                 )}
               </div>
 
@@ -2748,6 +2899,24 @@ export default function BipPage() {
                   onChange={(e) => setReportDetails(e.target.value)}
                 ></textarea>
               </div>
+              {reportTarget.authorName && reportTarget.authorName !== currentUserHandle && (
+                <div className="form-check mb-3">
+                  <input
+                    className="form-check-input"
+                    type="checkbox"
+                    id="blockAuthorCheckbox"
+                    checked={blockOnReport}
+                    onChange={(e) => setBlockOnReport(e.target.checked)}
+                  />
+                  <label
+                    className="form-check-label small"
+                    htmlFor="blockAuthorCheckbox"
+                    style={primaryTextStyle}
+                  >
+                    Block {reportTarget.authorName} (bilateral block)
+                  </label>
+                </div>
+              )}
               <div className="d-flex gap-2 justify-content-end">
                 <button
                   type="button"

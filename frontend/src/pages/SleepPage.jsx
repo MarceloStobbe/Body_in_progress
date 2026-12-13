@@ -86,6 +86,133 @@ function readSleepHistory() {
   }
 }
 
+function AccentOptionPicker({
+  id,
+  options,
+  value,
+  onChange,
+  placeholder = '',
+  isDate = false,
+  compact = false,
+}) {
+  const [open, setOpen] = useState(false);
+  const pickerRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (event) => {
+      if (pickerRef.current && !pickerRef.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  const selectedOption = options.find((opt) => opt.value === value);
+  const displayLabel = selectedOption ? selectedOption.label : value || placeholder;
+
+  const dateChoices = useMemo(() => {
+    if (!isDate) return [];
+    const base = value ? new Date(`${value}T12:00:00`) : new Date();
+    const validBase = Number.isNaN(base.getTime()) ? new Date() : base;
+    return Array.from({ length: 15 }, (_, idx) => {
+      const d = new Date(validBase);
+      d.setDate(validBase.getDate() + (idx - 7));
+      const iso = getLocalIsoDate(d);
+      return { value: iso, label: iso };
+    });
+  }, [isDate, value]);
+
+  const listItems = isDate ? dateChoices : options;
+
+  return (
+    <div ref={pickerRef} className="position-relative flex-grow-1">
+      <button
+        id={id}
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className={`form-select border-secondary custom-select-dropdown text-start d-flex align-items-center justify-content-between w-100 ${
+          compact ? 'form-select-sm' : ''
+        }`}
+        style={{
+          borderColor: open ? 'var(--accent-color)' : undefined,
+          boxShadow: open
+            ? '0 0 0 0.2rem color-mix(in srgb, var(--accent-color) 30%, transparent)'
+            : undefined,
+        }}
+      >
+        <span className="text-truncate">{displayLabel}</span>
+      </button>
+
+      {open && (
+        <div
+          className="position-absolute start-0 end-0 mt-1 rounded-3 border shadow-lg"
+          style={{
+            zIndex: 1060,
+            backgroundColor: 'var(--bg-card, #1e1e1e)',
+            borderColor: 'var(--accent-color)',
+            maxHeight: '190px',
+            overflowY: 'auto',
+          }}
+        >
+          {isDate && (
+            <div className="p-2 border-bottom border-secondary">
+              <input
+                type="date"
+                className="form-control form-control-sm custom-select-dropdown"
+                value={value}
+                onChange={(e) => {
+                  onChange(e.target.value);
+                  setOpen(false);
+                }}
+                style={{
+                  borderColor: 'var(--accent-color)',
+                }}
+              />
+            </div>
+          )}
+
+          {listItems.map((opt) => {
+            const isSelected = opt.value === value;
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                onClick={() => {
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+                className="w-100 text-start border-0 d-flex align-items-center justify-content-between px-3 py-2"
+                style={{
+                  backgroundColor: isSelected ? 'var(--accent-color)' : 'transparent',
+                  color: isSelected ? '#111111' : 'var(--text-color, #ffffff)',
+                  fontWeight: isSelected ? 700 : 400,
+                  fontSize: compact ? '0.85rem' : '0.92rem',
+                }}
+                onMouseEnter={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor =
+                      'color-mix(in srgb, var(--accent-color) 22%, transparent)';
+                    e.currentTarget.style.color = 'var(--accent-color)';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                    e.currentTarget.style.color = 'var(--text-color, #ffffff)';
+                  }
+                }}
+              >
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function SleepPage() {
   const defaultHoursValue = SLEEP_HOUR_OPTIONS[96]?.value ?? 8;
 
@@ -147,6 +274,14 @@ export default function SleepPage() {
   const customModalRef = useRef(null);
   const sleepTrendSvgRef = useRef(null);
   const qualityTrendSvgRef = useRef(null);
+
+  const checkinPickerOptions = useMemo(
+    () => [
+      { value: '', label: 'Select check-in time...' },
+      ...TIME_OPTIONS_AM_PM.map((t) => ({ value: t, label: t })),
+    ],
+    []
+  );
 
   const openAlertModal = useCallback((title, message) => {
     setModalMode('alert');
@@ -761,18 +896,12 @@ export default function SleepPage() {
                   <span className="small theme-text-sub d-block mb-1">
                     Select your desired hours of sleep for the day.
                   </span>
-                  <select
+                  <AccentOptionPicker
                     id="dailySleepTargetSelect"
-                    className="form-select border-secondary custom-select-dropdown"
+                    options={SLEEP_HOUR_OPTIONS}
                     value={targetGoal}
-                    onChange={(e) => setTargetGoal(parseFloat(e.target.value))}
-                  >
-                    {SLEEP_HOUR_OPTIONS.map((opt, idx) => (
-                      <option key={idx} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setTargetGoal(parseFloat(val))}
+                  />
                 </div>
 
                 <div className="mb-4" style={{ maxWidth: '300px' }}>
@@ -782,19 +911,13 @@ export default function SleepPage() {
                   <span className="small theme-text-sub d-block mb-1">
                     Set the time to log sleep hours and how you woke up (Optional).
                   </span>
-                  <select
+                  <AccentOptionPicker
                     id="dailyCheckSelect"
-                    className="form-select border-secondary custom-select-dropdown"
+                    options={checkinPickerOptions}
                     value={checkinTime}
-                    onChange={(e) => setCheckinTime(e.target.value)}
-                  >
-                    <option value="">Select check-in time...</option>
-                    {TIME_OPTIONS_AM_PM.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setCheckinTime}
+                    placeholder="Select check-in time..."
+                  />
                 </div>
 
                 <div className="text-center mt-4">
@@ -817,53 +940,44 @@ export default function SleepPage() {
             id="sleepIntakeContainer"
             className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-3"
           >
-            <div className="d-flex align-items-center justify-content-between mb-3">
+            <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
               <h5 className="fw-bold theme-text-title mb-0">
                 <i className="bi bi-plus-circle me-2" style={{ color: 'var(--accent-color)' }}></i>
                 Log Sleep &amp; Morning Status
               </h5>
               <button
                 type="button"
-                className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                className="btn btn-sm btn-outline-secondary px-2 px-sm-3 rounded-pill d-inline-flex align-items-center justify-content-center flex-shrink-0"
                 style={{
                   borderColor: 'rgba(255,255,255,0.2)',
                   color: 'var(--accent-color)',
                 }}
                 onClick={handleOpenConfigurationHub}
+                title="Edit Configuration"
+                aria-label="Edit Configuration"
               >
-                <i className="bi bi-gear-fill me-1"></i> Edit Configuration
+                <i className="bi bi-gear-fill"></i>
+                <span className="d-none d-sm-inline ms-1">Edit Configuration</span>
               </button>
             </div>
             <div className="row g-3 align-items-center justify-content-center">
               <div className="col-md-6">
                 <label className="small fw-bold theme-text-title mb-1">Hours Slept</label>
-                <select
+                <AccentOptionPicker
                   id="sleepLogInput"
-                  className="form-select border-secondary custom-select-dropdown"
+                  options={SLEEP_HOUR_OPTIONS}
                   value={sleepLogHours}
-                  onChange={(e) => setSleepLogHours(parseFloat(e.target.value))}
-                >
-                  {SLEEP_HOUR_OPTIONS.map((opt, idx) => (
-                    <option key={idx} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setSleepLogHours(parseFloat(val))}
+                />
               </div>
               <div className="col-md-6">
                 <label className="small fw-bold theme-text-title mb-1">How did you wake up?</label>
-                <select
+                <AccentOptionPicker
                   id="wakeStatusSelect"
-                  className="form-select border-secondary custom-select-dropdown"
+                  options={WAKE_STATUS_OPTIONS}
                   value={wakeStatusSelection}
-                  onChange={(e) => setWakeStatusSelection(e.target.value)}
-                >
-                  {WAKE_STATUS_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setWakeStatusSelection}
+                />
               </div>
               <div className="col-12 text-center mt-3">
                 <button
@@ -885,7 +999,7 @@ export default function SleepPage() {
               id="sleepDashboardView"
               className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-3"
             >
-              <div className="d-flex align-items-center justify-content-between mb-3">
+              <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
                 <h5 className="fw-bold theme-text-title mb-0">
                   <i
                     className="bi bi-graph-up-arrow me-2"
@@ -895,14 +1009,17 @@ export default function SleepPage() {
                 </h5>
                 <button
                   type="button"
-                  className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                  className="btn btn-sm btn-outline-secondary px-2 px-sm-3 rounded-pill d-inline-flex align-items-center justify-content-center flex-shrink-0"
                   style={{
                     borderColor: 'rgba(255,255,255,0.2)',
                     color: 'var(--accent-color)',
                   }}
                   onClick={handleOpenConfigurationHub}
+                  title="Edit Configuration"
+                  aria-label="Edit Configuration"
                 >
-                  <i className="bi bi-gear-fill me-1"></i> Edit Configuration
+                  <i className="bi bi-gear-fill"></i>
+                  <span className="d-none d-sm-inline ms-1">Edit Configuration</span>
                 </button>
               </div>
 
@@ -947,25 +1064,20 @@ export default function SleepPage() {
                 {editingSleep && (
                   <div
                     id="editSleepContainer"
-                    className="input-group input-group-sm mb-3"
+                    className="d-flex align-items-center gap-2 mb-3"
                     style={{ maxWidth: '250px' }}
                   >
-                    <select
+                    <AccentOptionPicker
                       id="editSleepInput"
-                      className="form-select form-select-sm border-secondary custom-select-dropdown"
+                      options={SLEEP_HOUR_OPTIONS}
                       value={editSleepHours}
-                      onChange={(e) => setEditSleepHours(parseFloat(e.target.value))}
-                    >
-                      {SLEEP_HOUR_OPTIONS.map((opt, idx) => (
-                        <option key={idx} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setEditSleepHours(parseFloat(val))}
+                      compact
+                    />
                     <button
-                      className="btn btn-sm fw-bold px-3"
+                      className="btn btn-sm fw-bold px-3 flex-shrink-0"
                       type="button"
-                      style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                      style={{ backgroundColor: 'var(--accent-color)', color: '#111', height: '31px' }}
                       onClick={handleSaveEditedSleep}
                     >
                       Save
@@ -976,25 +1088,20 @@ export default function SleepPage() {
                 {editingStatus && (
                   <div
                     id="editStatusContainer"
-                    className="input-group input-group-sm mb-3"
+                    className="d-flex align-items-center gap-2 mb-3"
                     style={{ maxWidth: '320px' }}
                   >
-                    <select
+                    <AccentOptionPicker
                       id="editStatusSelect"
-                      className="form-select form-select-sm custom-select-dropdown"
+                      options={WAKE_STATUS_OPTIONS}
                       value={editStatusSelection}
-                      onChange={(e) => setEditStatusSelection(e.target.value)}
-                    >
-                      {WAKE_STATUS_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setEditStatusSelection}
+                      compact
+                    />
                     <button
-                      className="btn btn-sm fw-bold px-3"
+                      className="btn btn-sm fw-bold px-3 flex-shrink-0"
                       type="button"
-                      style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                      style={{ backgroundColor: 'var(--accent-color)', color: '#111', height: '31px' }}
                       onClick={handleSaveEditedStatus}
                     >
                       Save
@@ -1366,43 +1473,34 @@ export default function SleepPage() {
                       <div className="row g-3 mb-3">
                         <div className="col-md-4">
                           <label className="small theme-text-sub mb-1">Date</label>
-                          <input
-                            type="date"
+                          <AccentOptionPicker
                             id="addPastSleepDate"
-                            className="form-control form-control-sm custom-select-dropdown"
+                            options={[]}
                             value={pastDate}
-                            onChange={(e) => setPastDate(e.target.value)}
+                            onChange={setPastDate}
+                            isDate
+                            compact
                           />
                         </div>
                         <div className="col-md-4">
                           <label className="small theme-text-sub mb-1">Hours Slept</label>
-                          <select
+                          <AccentOptionPicker
                             id="addPastSleepHours"
-                            className="form-select form-select-sm border-secondary custom-select-dropdown"
+                            options={SLEEP_HOUR_OPTIONS}
                             value={pastHours}
-                            onChange={(e) => setPastHours(parseFloat(e.target.value))}
-                          >
-                            {SLEEP_HOUR_OPTIONS.map((opt, idx) => (
-                              <option key={idx} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={(val) => setPastHours(parseFloat(val))}
+                            compact
+                          />
                         </div>
                         <div className="col-md-4">
                           <label className="small theme-text-sub mb-1">Wake Status</label>
-                          <select
+                          <AccentOptionPicker
                             id="addPastSleepStatus"
-                            className="form-select form-select-sm custom-select-dropdown"
+                            options={WAKE_STATUS_OPTIONS}
                             value={pastStatus}
-                            onChange={(e) => setPastStatus(e.target.value)}
-                          >
-                            {WAKE_STATUS_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={setPastStatus}
+                            compact
+                          />
                         </div>
                       </div>
                       <div className="text-center d-flex justify-content-center gap-2">
@@ -1488,33 +1586,23 @@ export default function SleepPage() {
                                     <label className="small theme-text-sub mb-1">
                                       Hours Slept
                                     </label>
-                                    <select
-                                      className="form-select form-select-sm border-secondary custom-select-dropdown"
+                                    <AccentOptionPicker
+                                      options={SLEEP_HOUR_OPTIONS}
                                       value={inlineHours}
-                                      onChange={(e) => setInlineHours(parseFloat(e.target.value))}
-                                    >
-                                      {SLEEP_HOUR_OPTIONS.map((opt, idx) => (
-                                        <option key={idx} value={opt.value}>
-                                          {opt.label}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      onChange={(val) => setInlineHours(parseFloat(val))}
+                                      compact
+                                    />
                                   </div>
                                   <div className="col-md-6">
                                     <label className="small theme-text-sub mb-1">
                                       Wake Status
                                     </label>
-                                    <select
-                                      className="form-select form-select-sm custom-select-dropdown"
+                                    <AccentOptionPicker
+                                      options={WAKE_STATUS_OPTIONS}
                                       value={inlineStatus}
-                                      onChange={(e) => setInlineStatus(e.target.value)}
-                                    >
-                                      {WAKE_STATUS_OPTIONS.map((opt) => (
-                                        <option key={opt.value} value={opt.value}>
-                                          {opt.label}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      onChange={setInlineStatus}
+                                      compact
+                                    />
                                   </div>
                                 </div>
 
@@ -1584,35 +1672,25 @@ export default function SleepPage() {
                   </p>
                   <div className="mb-3">
                     <label className="small fw-bold theme-text-title mb-1">Hours Slept</label>
-                    <select
+                    <AccentOptionPicker
                       id="modalCheckSleepHours"
-                      className="form-select form-select-sm border-secondary custom-select-dropdown"
+                      options={SLEEP_HOUR_OPTIONS}
                       value={modalCheckHours}
-                      onChange={(e) => setModalCheckHours(parseFloat(e.target.value))}
-                    >
-                      {SLEEP_HOUR_OPTIONS.map((opt, idx) => (
-                        <option key={idx} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setModalCheckHours(parseFloat(val))}
+                      compact
+                    />
                   </div>
                   <div className="mb-3">
                     <label className="small fw-bold theme-text-title mb-1">
                       How did you wake up?
                     </label>
-                    <select
+                    <AccentOptionPicker
                       id="modalCheckSleepStatus"
-                      className="form-select form-select-sm custom-select-dropdown"
+                      options={WAKE_STATUS_OPTIONS}
                       value={modalCheckStatus}
-                      onChange={(e) => setModalCheckStatus(e.target.value)}
-                    >
-                      {WAKE_STATUS_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setModalCheckStatus}
+                      compact
+                    />
                   </div>
                 </>
               )}

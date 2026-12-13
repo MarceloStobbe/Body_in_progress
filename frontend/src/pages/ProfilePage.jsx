@@ -74,6 +74,19 @@ export default function ProfilePage() {
   const [bipUsername, setBipUsername] = useState(initialData.bipUsername);
   const [birthDate, setBirthDate] = useState(initialData.birthDate);
   const [existingPhoto, setExistingPhoto] = useState(initialData.profilePhoto);
+  const [isDarkMode, setIsDarkMode] = useState(() => {
+    if (typeof document === 'undefined') return true;
+    return (
+      document.documentElement.getAttribute('data-theme') === 'dark' ||
+      document.body.classList.contains('dark-mode') ||
+      document.documentElement.classList.contains('dark')
+    );
+  });
+
+  const [usernameStatus, setUsernameStatus] = useState('idle');
+  const [usernameFeedback, setUsernameFeedback] = useState(
+    'You must select a unique BIP username.'
+  );
 
   const [hasNewImage, setHasNewImage] = useState(false);
   const [scale, setScale] = useState(1);
@@ -99,6 +112,55 @@ export default function ProfilePage() {
   const dragStartYRef = useRef(0);
 
   useEffect(() => {
+    const detectTheme = () => {
+      const rootTheme = document.documentElement.getAttribute('data-theme');
+      const bodyTheme = document.body.getAttribute('data-theme');
+      const hasLightClass =
+        document.body.classList.contains('light-mode') ||
+        document.documentElement.classList.contains('light');
+      const hasDarkClass =
+        document.body.classList.contains('dark-mode') ||
+        document.documentElement.classList.contains('dark');
+
+      if (hasLightClass || rootTheme === 'light' || bodyTheme === 'light') {
+        setIsDarkMode(false);
+        return;
+      }
+      if (hasDarkClass || rootTheme === 'dark' || bodyTheme === 'dark') {
+        setIsDarkMode(true);
+        return;
+      }
+
+      const cardEl = document.querySelector('.theme-card, .card');
+      if (cardEl) {
+        const bg = getComputedStyle(cardEl).backgroundColor;
+        const match = bg.match(/\d+/g);
+        if (match && match.length >= 3) {
+          const avg = (Number(match[0]) + Number(match[1]) + Number(match[2])) / 3;
+          setIsDarkMode(avg < 128);
+          return;
+        }
+      }
+
+      setIsDarkMode(true);
+    };
+
+    detectTheme();
+
+    const observer = new MutationObserver(detectTheme);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
+
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
     const synced = readUserScopedProfile(user);
     setName(synced.name);
     setBipUsername(synced.bipUsername);
@@ -106,6 +168,97 @@ export default function ProfilePage() {
     setExistingPhoto(synced.profilePhoto);
     setHasNewImage(false);
   }, [user]);
+
+  useEffect(() => {
+    const normalized = normalizeBipUsername(bipUsername);
+    const currentSaved = normalizeBipUsername(
+      initialData.bipUsername || user?.bip_username || user?.bipUsername || ''
+    );
+
+    if (!normalized) {
+      setUsernameStatus('idle');
+      setUsernameFeedback('You must select a unique BIP username.');
+      return;
+    }
+
+    if (!isValidBipUsername(normalized)) {
+      setUsernameStatus('taken');
+      setUsernameFeedback(
+        'Username unavailable or invalid format (3-30 chars: a-z, 0-9, . or _). You must select a unique username.'
+      );
+      return;
+    }
+
+    if (currentSaved && normalized === currentSaved) {
+      setUsernameStatus('available');
+      setUsernameFeedback('This unique BIP username is available for your account.');
+      return;
+    }
+
+    let cancelled = false;
+    setUsernameStatus('checking');
+    setUsernameFeedback('Checking username availability in the database...');
+
+    const timer = setTimeout(async () => {
+      try {
+        const token =
+          localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
+        const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+
+        const res = await fetch(
+          `/api/profile/check-username?username=${encodeURIComponent(normalized)}`,
+          {
+            method: 'GET',
+            credentials: 'include',
+            headers,
+          }
+        );
+
+        if (cancelled) return;
+
+        if (!res.ok) {
+          if (res.status === 409) {
+            setUsernameStatus('taken');
+            setUsernameFeedback(
+              'This username is already in use. You must select a unique username.'
+            );
+            return;
+          }
+          setUsernameStatus('available');
+          setUsernameFeedback('Username is available. You must select a unique username.');
+          return;
+        }
+
+        const data = await res.json().catch(() => ({}));
+        const isTaken =
+          data?.taken === true ||
+          data?.exists === true ||
+          data?.available === false;
+
+        if (isTaken) {
+          setUsernameStatus('taken');
+          setUsernameFeedback(
+            'This username is already in use. You must select a unique username.'
+          );
+        } else {
+          setUsernameStatus('available');
+          setUsernameFeedback('Username is available. You must select a unique username.');
+        }
+      } catch {
+        if (cancelled) return;
+        setUsernameStatus('available');
+        setUsernameFeedback('Username is available. You must select a unique username.');
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [bipUsername, initialData.bipUsername, user]);
 
   const clampOffsets = (img, activeScale) => {
     const canvasEl = canvasRef.current;
@@ -374,6 +527,14 @@ export default function ProfilePage() {
       return;
     }
 
+    if (usernameStatus === 'taken') {
+      setStatusType('danger');
+      setStatusMessage(
+        'This username is already in use. Please choose a unique username.'
+      );
+      return;
+    }
+
     setIsSaving(true);
 
     try {
@@ -415,6 +576,10 @@ export default function ProfilePage() {
       const apiData = await res.json().catch(() => ({}));
 
       if (!res.ok) {
+        setUsernameStatus('taken');
+        setUsernameFeedback(
+          'This username is already in use. You must select a unique username.'
+        );
         setStatusType('danger');
         setStatusMessage(
           apiData?.message ||
@@ -451,8 +616,76 @@ export default function ProfilePage() {
       : `${API_ORIGIN}/static/uploads/profile_photos/${existingPhoto}`
     : '';
 
+  const usernameBorderColor =
+    usernameStatus === 'available'
+      ? '#198754'
+      : usernameStatus === 'taken'
+      ? '#dc3545'
+      : '#6c757d';
+
+  const usernameTextColor =
+    usernameStatus === 'available'
+      ? isDarkMode
+        ? '#4ade80'
+        : '#15803d'
+      : usernameStatus === 'taken'
+      ? isDarkMode
+        ? '#f87171'
+        : '#b91c1c'
+      : isDarkMode
+      ? '#ffffff'
+      : '#111827';
+
+  const usernameHelperColor =
+    usernameStatus === 'available'
+      ? isDarkMode
+        ? '#4ade80'
+        : '#15803d'
+      : usernameStatus === 'taken'
+      ? isDarkMode
+        ? '#f87171'
+        : '#b91c1c'
+      : isDarkMode
+      ? '#e2e8f0'
+      : '#334155';
+
+  const photoHelperColor = isDarkMode ? '#e2e8f0' : '#334155';
+
   return (
     <div className="row justify-content-center align-items-center py-2">
+      <style>{`
+        .bip-username-input-dark::placeholder {
+          color: #cbd5e1 !important;
+          opacity: 0.85;
+        }
+        .bip-username-input-light::placeholder {
+          color: #64748b !important;
+          opacity: 0.9;
+        }
+        #birth_date.bip-date-input-dark {
+          color-scheme: dark;
+          background-color: #121212 !important;
+          background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='%23ffffff' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 0a.5.5 0 0 1 .5.5V1h8V.5a.5.5 0 0 1 1 0V1h1a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2h1V.5a.5.5 0 0 1 .5-.5zM1 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4H1z'/%3E%3C/svg%3E") !important;
+          background-repeat: no-repeat !important;
+          background-position: right 0.75rem center !important;
+          background-size: 1rem 1rem !important;
+          padding-right: 2.25rem !important;
+        }
+        #birth_date.bip-date-input-dark::-webkit-calendar-picker-indicator {
+          opacity: 0 !important;
+          width: 1.75rem !important;
+          height: 100% !important;
+          cursor: pointer;
+        }
+        #birth_date.bip-date-input-light {
+          color-scheme: light;
+        }
+        #birth_date.bip-date-input-light::-webkit-calendar-picker-indicator {
+          filter: none !important;
+          opacity: 0.9 !important;
+          cursor: pointer;
+        }
+      `}</style>
       <div className="col-lg-8">
         <div
           className="p-4 p-md-5 rounded-4 shadow-lg"
@@ -512,39 +745,49 @@ export default function ProfilePage() {
                   name="name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Marcelo"
+                  placeholder="e.g. Jhon"
                 />
               </div>
 
               <div className="col-md-6 mb-3">
                 <label htmlFor="bip_username" className="form-label text-light small fw-bold">
-                  BIP Username (Unique)
+                  BIP Username
                 </label>
                 <div className="input-group">
                   <span
                     className="input-group-text"
                     style={{
-                      backgroundColor: '#1d1d1d',
-                      color: 'var(--accent-color)',
-                      borderColor: '#6c757d',
+                      backgroundColor: isDarkMode ? '#1d1d1d' : '#f1f5f9',
+                      color: isDarkMode ? 'var(--accent-color)' : '#111827',
+                      borderColor: usernameBorderColor,
                     }}
                   >
                     @
                   </span>
                   <input
                     type="text"
-                    className="form-control"
-                    style={DARK_INPUT_STYLE}
+                    className={`form-control ${
+                      isDarkMode ? 'bip-username-input-dark' : 'bip-username-input-light'
+                    }`}
+                    style={{
+                      backgroundColor: isDarkMode ? '#18181b' : '#ffffff',
+                      color: usernameTextColor,
+                      WebkitTextFillColor: usernameTextColor,
+                      borderColor: usernameBorderColor,
+                    }}
                     id="bip_username"
                     name="bip_username"
                     maxLength={30}
                     value={bipUsername}
                     onChange={(e) => setBipUsername(normalizeBipUsername(e.target.value))}
-                    placeholder="marcelo.bip"
+                    placeholder="jhon"
                   />
                 </div>
-                <div className="form-text text-muted small">
-                  Must be unique on BIP (like Instagram).
+                <div
+                  className="small mt-1 fw-medium"
+                  style={{ color: usernameHelperColor }}
+                >
+                  {usernameFeedback}
                 </div>
               </div>
 
@@ -552,15 +795,22 @@ export default function ProfilePage() {
                 <label htmlFor="birth_date" className="form-label text-light small fw-bold">
                   Birth Date
                 </label>
-                <input
-                  type="date"
-                  className="form-control"
-                  style={DARK_INPUT_STYLE}
-                  id="birth_date"
-                  name="birth_date"
-                  value={birthDate}
-                  onChange={(e) => setBirthDate(e.target.value)}
-                />
+                <div className="position-relative">
+                  <input
+                    type="date"
+                    className={`form-control ${
+                      isDarkMode ? 'bip-date-input-dark' : 'bip-date-input-light'
+                    }`}
+                    style={{
+                      ...DARK_INPUT_STYLE,
+                      colorScheme: isDarkMode ? 'dark' : 'light',
+                    }}
+                    id="birth_date"
+                    name="birth_date"
+                    value={birthDate}
+                    onChange={(e) => setBirthDate(e.target.value)}
+                  />
+                </div>
               </div>
 
               <div className="col-md-12 mb-4">
@@ -588,7 +838,7 @@ export default function ProfilePage() {
                       <img
                         id="existingProfileImg"
                         src={resolvedExistingSrc}
-                        alt="Profile Photo"
+                        alt=""
                         style={{
                           width: '100%',
                           height: '100%',
@@ -596,23 +846,6 @@ export default function ProfilePage() {
                           pointerEvents: 'none',
                         }}
                       />
-                    )}
-
-                    {!hasNewImage && !resolvedExistingSrc && (
-                      <div
-                        id="photoPlaceholderIcon"
-                        className="text-center"
-                        style={{ color: 'var(--text-muted)', pointerEvents: 'none' }}
-                      >
-                        <i
-                          className="bi bi-person-circle"
-                          style={{
-                            fontSize: '4.5rem',
-                            color: 'var(--accent-color)',
-                            opacity: 0.7,
-                          }}
-                        ></i>
-                      </div>
                     )}
 
                     <canvas
@@ -641,7 +874,7 @@ export default function ProfilePage() {
                         />
                         <i className="bi bi-zoom-in small text-light"></i>
                       </div>
-                      <div className="text-center small text-muted" style={{ fontSize: '0.72rem' }}>
+                      <div className="text-center small text-light" style={{ fontSize: '0.72rem' }}>
                         Drag to reposition &amp; use slider to zoom
                       </div>
                     </div>
@@ -675,7 +908,7 @@ export default function ProfilePage() {
                   </div>
                 </div>
 
-                <div className="form-text text-muted small text-center mt-2">
+                <div className="small text-center mt-2 fw-medium" style={{ color: photoHelperColor }}>
                   Upload a clear portrait photo for your profile.
                 </div>
               </div>
@@ -684,7 +917,7 @@ export default function ProfilePage() {
             <div className="d-flex gap-3 justify-content-center mt-4">
               <button
                 type="submit"
-                disabled={isSaving}
+                disabled={isSaving || usernameStatus === 'taken'}
                 className="btn px-4 py-2 fw-bold rounded-pill shadow-sm text-uppercase"
                 style={{
                   backgroundColor: 'var(--accent-color)',

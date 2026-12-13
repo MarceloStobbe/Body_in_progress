@@ -19,10 +19,32 @@ const BODY_METRICS_KEYS = [
   'LeftCalf',
 ];
 
-function createEmptyFormState() {
+const TRUNK_OPTIONS = [
+  { value: 'Abdomen', label: 'Abdomen' },
+  { value: 'Chest', label: 'Chest' },
+  { value: 'Shoulders', label: 'Shoulders' },
+  { value: 'Neck', label: 'Neck' },
+];
+
+const ARMS_OPTIONS = [
+  { value: 'RightBicep', label: 'Right Bicep' },
+  { value: 'LeftBicep', label: 'Left Bicep' },
+  { value: 'RightForearm', label: 'Right Forearm' },
+  { value: 'LeftForearm', label: 'Left Forearm' },
+];
+
+const LEGS_OPTIONS = [
+  { value: 'Glutes', label: 'Glutes' },
+  { value: 'RightThigh', label: 'Right Thigh' },
+  { value: 'LeftThigh', label: 'Left Thigh' },
+  { value: 'RightCalf', label: 'Right Calf' },
+  { value: 'LeftCalf', label: 'Left Calf' },
+];
+
+function createEmptyFormState(latestWeight = '', latestHeight = '') {
   return {
-    Weight: '',
-    Height: '',
+    Weight: latestWeight !== '' && latestWeight > 0 ? String(latestWeight) : '',
+    Height: latestHeight !== '' && latestHeight > 0 ? String(latestHeight) : '',
     Neck: '',
     Shoulders: '',
     Chest: '',
@@ -46,6 +68,27 @@ function safeParseJson(key, fallback) {
   } catch {
     return fallback;
   }
+}
+
+function getLatestWeightAndHeight(history) {
+  if (!Array.isArray(history) || history.length === 0) {
+    return { weight: '', height: '' };
+  }
+  let weight = '';
+  let height = '';
+
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const item = history[i];
+    if (weight === '' && Number(item.Weight) > 0) {
+      weight = Number(item.Weight);
+    }
+    if (height === '' && Number(item.Height) > 0) {
+      height = Number(item.Height);
+    }
+    if (weight !== '' && height !== '') break;
+  }
+
+  return { weight, height };
 }
 
 function buildChartData(history, metricKey, unit, viewportWidth) {
@@ -121,25 +164,118 @@ function buildChartData(history, metricKey, unit, viewportWidth) {
   };
 }
 
+function AccentOptionPicker({
+  id,
+  options,
+  value,
+  onChange,
+  placeholder = '',
+  compact = false,
+}) {
+  const [open, setOpen] = useState(false);
+  const pickerRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (event) => {
+      if (pickerRef.current && !pickerRef.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  const selectedOption = options.find((opt) => String(opt.value) === String(value));
+  const displayLabel = selectedOption ? selectedOption.label : value || placeholder;
+
+  return (
+    <div ref={pickerRef} className="position-relative flex-grow-1">
+      <button
+        id={id}
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className={`form-select border-secondary text-start d-flex align-items-center justify-content-between w-100 ${
+          compact ? 'form-select-sm' : ''
+        }`}
+        style={{
+          borderColor: open ? 'var(--accent-color)' : undefined,
+          boxShadow: open
+            ? '0 0 0 0.2rem color-mix(in srgb, var(--accent-color) 30%, transparent)'
+            : undefined,
+        }}
+      >
+        <span className="text-truncate">{displayLabel}</span>
+      </button>
+
+      {open && (
+        <div
+          className="position-absolute start-0 end-0 mt-1 rounded-3 border shadow-lg"
+          style={{
+            zIndex: 1060,
+            backgroundColor: 'var(--bg-card, #1e1e1e)',
+            borderColor: 'var(--accent-color)',
+            maxHeight: '190px',
+            overflowY: 'auto',
+          }}
+        >
+          {options.map((opt) => {
+            const isSelected = String(opt.value) === String(value);
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                onClick={() => {
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+                className="w-100 text-start border-0 d-flex align-items-center justify-content-between px-3 py-2"
+                style={{
+                  backgroundColor: isSelected ? 'var(--accent-color)' : 'transparent',
+                  color: isSelected ? '#111111' : 'var(--text-color, #ffffff)',
+                  fontWeight: isSelected ? 700 : 400,
+                  fontSize: compact ? '0.85rem' : '0.92rem',
+                }}
+                onMouseEnter={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor =
+                      'color-mix(in srgb, var(--accent-color) 22%, transparent)';
+                    e.currentTarget.style.color = 'var(--accent-color)';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                    e.currentTarget.style.color = 'var(--text-color, #ffffff)';
+                  }
+                }}
+              >
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function BodyPage() {
+  const initialHistory = useMemo(() => safeParseJson('body_metrics_history', []), []);
+  const initialWH = useMemo(() => getLatestWeightAndHeight(initialHistory), [initialHistory]);
+
   const [isConfigured, setIsConfigured] = useState(
     () => localStorage.getItem('body_configured') === 'true'
   );
   const [hubOptIn, setHubOptIn] = useState(() => {
-    const configured = localStorage.getItem('body_configured') === 'true';
-    if (configured) return false;
-    return localStorage.getItem('body_hub_optin') === 'true';
+    if (localStorage.getItem('body_configured') !== 'true') return false;
+    return localStorage.getItem('body_hub_optin') !== 'false';
   });
-  const [configOpen, setConfigOpen] = useState(() => {
-    const configured = localStorage.getItem('body_configured') === 'true';
-    if (configured) return false;
-    return localStorage.getItem('body_hub_optin') === 'true';
-  });
+  const [configOpen, setConfigOpen] = useState(false);
 
-  const [history, setHistory] = useState(() =>
-    safeParseJson('body_metrics_history', [])
+  const [history, setHistory] = useState(initialHistory);
+  const [configForm, setConfigForm] = useState(() =>
+    createEmptyFormState(initialWH.weight, initialWH.height)
   );
-  const [configForm, setConfigForm] = useState(() => createEmptyFormState());
 
   const [trunkMetric, setTrunkMetric] = useState('Abdomen');
   const [armsMetric, setArmsMetric] = useState('RightBicep');
@@ -148,7 +284,9 @@ export default function BodyPage() {
   const [historyListOpen, setHistoryListOpen] = useState(false);
   const [addLogFormOpen, setAddLogFormOpen] = useState(false);
   const [newLogDate, setNewLogDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [newLogForm, setNewLogForm] = useState(() => createEmptyFormState());
+  const [newLogForm, setNewLogForm] = useState(() =>
+    createEmptyFormState(initialWH.weight, initialWH.height)
+  );
 
   const [editingDate, setEditingDate] = useState(null);
   const [editForm, setEditForm] = useState(() => createEmptyFormState());
@@ -167,6 +305,14 @@ export default function BodyPage() {
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    const configured = localStorage.getItem('body_configured') === 'true';
+    const optedIn = localStorage.getItem('body_hub_optin') === 'true';
+    if (!configured && !optedIn) {
+      localStorage.setItem('body_hub_optin', 'false');
+    }
   }, []);
 
   const showBipModal = useCallback((title, message, deleteDate = null) => {
@@ -189,19 +335,36 @@ export default function BodyPage() {
     setHubOptIn(checked);
     localStorage.setItem('body_hub_optin', String(checked));
     setConfigOpen(checked);
+
     if (!checked) {
+      localStorage.setItem('body_configured', 'false');
+      setIsConfigured(false);
       setHistoryListOpen(false);
       setAddLogFormOpen(false);
       setEditingDate(null);
+    } else {
+      const { weight, height } = getLatestWeightAndHeight(history);
+      setConfigForm((prev) => ({
+        ...prev,
+        Weight: prev.Weight || (weight !== '' ? String(weight) : ''),
+        Height: prev.Height || (height !== '' ? String(height) : ''),
+      }));
     }
   };
 
   const handleOpenConfigurationHub = () => {
-    const nextForm = createEmptyFormState();
+    const { weight, height } = getLatestWeightAndHeight(history);
+    const nextForm = createEmptyFormState(weight, height);
     if (history.length > 0) {
       const latest = history[history.length - 1];
       BODY_METRICS_KEYS.forEach((key) => {
-        nextForm[key] = latest[key] ? String(latest[key]) : '';
+        if (key === 'Weight' || key === 'Height') {
+          if (latest[key] && Number(latest[key]) > 0) {
+            nextForm[key] = String(latest[key]);
+          }
+        } else {
+          nextForm[key] = latest[key] ? String(latest[key]) : '';
+        }
       });
     }
     setConfigForm(nextForm);
@@ -215,23 +378,22 @@ export default function BodyPage() {
   const handleSaveConfiguration = () => {
     const todayDate = new Date().toISOString().split('T')[0];
     const nextHistory = [...history];
-
-    let previousWeight = 0;
-    let previousHeight = 0;
-    if (nextHistory.length > 0) {
-      const latestExisting = nextHistory[nextHistory.length - 1];
-      previousWeight = latestExisting.Weight || 0;
-      previousHeight = latestExisting.Height || 0;
-    }
+    const { weight: previousWeight, height: previousHeight } =
+      getLatestWeightAndHeight(nextHistory);
 
     const inputWeight = parseFloat(configForm.Weight);
     const inputHeight = parseFloat(configForm.Height);
 
-    const finalWeight = !Number.isNaN(inputWeight) && inputWeight > 0 ? inputWeight : previousWeight;
+    const finalWeight =
+      !Number.isNaN(inputWeight) && inputWeight > 0
+        ? inputWeight
+        : previousWeight !== ''
+        ? previousWeight
+        : 0;
     const finalHeight =
       !Number.isNaN(inputHeight) && inputHeight > 0
         ? inputHeight
-        : previousHeight > 0
+        : previousHeight !== ''
         ? previousHeight
         : 0;
 
@@ -258,7 +420,7 @@ export default function BodyPage() {
     if (existingIndex >= 0) {
       const existing = nextHistory[existingIndex];
       Object.keys(entry).forEach((key) => {
-        if (entry[key] === 0 && existing[key]) {
+        if (entry[key] === 0 && existing[key] && key !== 'Weight' && key !== 'Height') {
           entry[key] = existing[key];
         }
       });
@@ -271,11 +433,11 @@ export default function BodyPage() {
 
     localStorage.setItem('body_metrics_history', JSON.stringify(nextHistory));
     localStorage.setItem('body_configured', 'true');
-    localStorage.setItem('body_hub_optin', 'false');
+    localStorage.setItem('body_hub_optin', 'true');
 
     setHistory(nextHistory);
     setIsConfigured(true);
-    setHubOptIn(false);
+    setHubOptIn(true);
     setConfigOpen(false);
   };
 
@@ -283,8 +445,9 @@ export default function BodyPage() {
     setAddLogFormOpen((prev) => {
       const next = !prev;
       if (next) {
+        const { weight, height } = getLatestWeightAndHeight(history);
         setNewLogDate(new Date().toISOString().split('T')[0]);
-        setNewLogForm(createEmptyFormState());
+        setNewLogForm(createEmptyFormState(weight, height));
       }
       return next;
     });
@@ -306,22 +469,21 @@ export default function BodyPage() {
       return;
     }
 
-    let previousWeight = 0;
-    let previousHeight = 0;
-    if (history.length > 0) {
-      const latestExisting = history[history.length - 1];
-      previousWeight = latestExisting.Weight || 0;
-      previousHeight = latestExisting.Height || 0;
-    }
+    const { weight: previousWeight, height: previousHeight } = getLatestWeightAndHeight(history);
 
     const inputWeight = parseFloat(newLogForm.Weight);
     const inputHeight = parseFloat(newLogForm.Height);
 
-    const finalWeight = !Number.isNaN(inputWeight) && inputWeight > 0 ? inputWeight : previousWeight;
+    const finalWeight =
+      !Number.isNaN(inputWeight) && inputWeight > 0
+        ? inputWeight
+        : previousWeight !== ''
+        ? previousWeight
+        : 0;
     const finalHeight =
       !Number.isNaN(inputHeight) && inputHeight > 0
         ? inputHeight
-        : previousHeight > 0
+        : previousHeight !== ''
         ? previousHeight
         : 0;
 
@@ -361,9 +523,16 @@ export default function BodyPage() {
     const found = history.find((item) => item.date === dateStr);
     if (!found) return;
 
-    const nextEditForm = createEmptyFormState();
+    const { weight, height } = getLatestWeightAndHeight(history);
+    const nextEditForm = createEmptyFormState(weight, height);
     BODY_METRICS_KEYS.forEach((key) => {
-      nextEditForm[key] = found[key] ? String(found[key]) : '';
+      if (key === 'Weight' || key === 'Height') {
+        nextEditForm[key] = found[key]
+          ? String(found[key])
+          : nextEditForm[key];
+      } else {
+        nextEditForm[key] = found[key] ? String(found[key]) : '';
+      }
     });
     setEditForm(nextEditForm);
     setEditingDate(dateStr);
@@ -410,10 +579,11 @@ export default function BodyPage() {
     hideBipModal();
   };
 
-  const hasOverviewData = isConfigured && history.length > 0;
+  const hasOverviewData = isConfigured && hubOptIn && !configOpen && history.length > 0;
 
   const bmiSummary = useMemo(() => {
-    if (history.length === 0) {
+    const { weight, height } = getLatestWeightAndHeight(history);
+    if (history.length === 0 || (!weight && !height)) {
       return {
         currentWeightText: '0 kg',
         idealWeightRangeText: '--',
@@ -422,13 +592,15 @@ export default function BodyPage() {
       };
     }
 
-    const latest = history[history.length - 1];
-    if (latest.Height > 0 && latest.Weight > 0) {
-      const bmi = latest.Weight / (latest.Height * latest.Height);
-      const minIdealW = (18.5 * latest.Height * latest.Height).toFixed(1);
-      const maxIdealW = (24.9 * latest.Height * latest.Height).toFixed(1);
+    const currentW = weight || 0;
+    const currentH = height || 0;
 
-      let progressPct = Math.round((latest.Weight / parseFloat(maxIdealW)) * 100);
+    if (currentH > 0 && currentW > 0) {
+      const bmi = currentW / (currentH * currentH);
+      const minIdealW = (18.5 * currentH * currentH).toFixed(1);
+      const maxIdealW = (24.9 * currentH * currentH).toFixed(1);
+
+      let progressPct = Math.round((currentW / parseFloat(maxIdealW)) * 100);
       if (progressPct > 100) progressPct = 100;
 
       let status = 'Normal Weight';
@@ -437,7 +609,7 @@ export default function BodyPage() {
       else if (bmi >= 30) status = 'Obese';
 
       return {
-        currentWeightText: `${latest.Weight} kg`,
+        currentWeightText: `${currentW} kg`,
         idealWeightRangeText: `${minIdealW} kg - ${maxIdealW} kg`,
         progressPct,
         statusText: `BMI: ${bmi.toFixed(1)} (${status}) - Ideal target range calculated`,
@@ -445,7 +617,7 @@ export default function BodyPage() {
     }
 
     return {
-      currentWeightText: `${latest.Weight || 0} kg`,
+      currentWeightText: `${currentW} kg`,
       idealWeightRangeText: 'Set height to calculate',
       progressPct: 0,
       statusText: 'Please provide height to compute BMI & ideal weight range.',
@@ -558,47 +730,98 @@ export default function BodyPage() {
     </div>
   );
 
+  const renderMetricField = (
+    label,
+    value,
+    onChange,
+    unit,
+    placeholder = '0.0',
+    step = '0.1',
+    sizeClass = '',
+    labelClass = 'small theme-text-sub mb-1 text-light-adapt'
+  ) => (
+    <div>
+      <label className={labelClass}>{label}</label>
+      <div className={`input-group ${sizeClass}`}>
+        <input
+          type="number"
+          className="form-control theme-input"
+          placeholder={placeholder}
+          step={step}
+          min="0"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <span className="input-group-text fw-bold theme-addon">{unit}</span>
+      </div>
+    </div>
+  );
+
   const renderMetricInputsGrid = (formState, setFormState, includeWeightHeight = true) => (
     <>
+      <style>{`
+        .theme-input {
+          background-color: #ffffff;
+          color: #111827;
+          border-color: #cbd5e1;
+          font-weight: 500;
+        }
+        .theme-input::placeholder {
+          color: #64748b;
+          opacity: 1;
+        }
+        .theme-addon {
+          background-color: #e2e8f0;
+          color: #111827;
+          border-color: #cbd5e1;
+        }
+        [data-bs-theme="dark"] .theme-input,
+        .dark-mode .theme-input,
+        body.dark .theme-input {
+          background-color: #f8fafc;
+          color: #0f172a;
+          border-color: #64748b;
+        }
+        [data-bs-theme="dark"] .theme-input::placeholder,
+        .dark-mode .theme-input::placeholder,
+        body.dark .theme-input::placeholder {
+          color: #475569;
+          opacity: 1;
+        }
+        [data-bs-theme="dark"] .theme-addon,
+        .dark-mode .theme-addon,
+        body.dark .theme-addon {
+          background-color: #334155;
+          color: #f8fafc;
+          border-color: #64748b;
+        }
+      `}</style>
+
       {includeWeightHeight && (
         <div className="row g-3 mb-4">
           <div className="col-md-6">
-            <label className="small fw-bold theme-text-title mb-1 text-light-adapt">
-              Body Weight
-            </label>
-            <div className="input-group">
-              <input
-                type="number"
-                className="form-control custom-select-dropdown"
-                placeholder="0.0"
-                step="0.1"
-                min="0"
-                value={formState.Weight}
-                onChange={(e) => setFormState((prev) => ({ ...prev, Weight: e.target.value }))}
-              />
-              <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
-                kg
-              </span>
-            </div>
+            {renderMetricField(
+              'Body Weight',
+              formState.Weight,
+              (val) => setFormState((prev) => ({ ...prev, Weight: val })),
+              'kg',
+              '0.0',
+              '0.1',
+              '',
+              'small fw-bold theme-text-title mb-1 text-light-adapt'
+            )}
           </div>
           <div className="col-md-6">
-            <label className="small fw-bold theme-text-title mb-1 text-light-adapt">
-              Height
-            </label>
-            <div className="input-group">
-              <input
-                type="number"
-                className="form-control custom-select-dropdown"
-                placeholder="1.75"
-                step="0.01"
-                min="0"
-                value={formState.Height}
-                onChange={(e) => setFormState((prev) => ({ ...prev, Height: e.target.value }))}
-              />
-              <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
-                m
-              </span>
-            </div>
+            {renderMetricField(
+              'Height',
+              formState.Height,
+              (val) => setFormState((prev) => ({ ...prev, Height: val })),
+              'm',
+              '1.75',
+              '0.01',
+              '',
+              'small fw-bold theme-text-title mb-1 text-light-adapt'
+            )}
           </div>
         </div>
       )}
@@ -617,23 +840,15 @@ export default function BodyPage() {
             { key: 'Abdomen', label: 'Abdomen' },
           ].map((item) => (
             <div key={item.key} className="col-md-6">
-              <label className="small theme-text-sub mb-1 text-light-adapt">{item.label}</label>
-              <div className="input-group input-group-sm">
-                <input
-                  type="number"
-                  className="form-control custom-select-dropdown"
-                  placeholder="0.0"
-                  step="0.1"
-                  min="0"
-                  value={formState[item.key]}
-                  onChange={(e) =>
-                    setFormState((prev) => ({ ...prev, [item.key]: e.target.value }))
-                  }
-                />
-                <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
-                  cm
-                </span>
-              </div>
+              {renderMetricField(
+                item.label,
+                formState[item.key],
+                (val) => setFormState((prev) => ({ ...prev, [item.key]: val })),
+                'cm',
+                '0.0',
+                '0.1',
+                'input-group-sm'
+              )}
             </div>
           ))}
         </div>
@@ -653,23 +868,15 @@ export default function BodyPage() {
             { key: 'LeftForearm', label: 'Left Forearm' },
           ].map((item) => (
             <div key={item.key} className="col-md-6">
-              <label className="small theme-text-sub mb-1 text-light-adapt">{item.label}</label>
-              <div className="input-group input-group-sm">
-                <input
-                  type="number"
-                  className="form-control custom-select-dropdown"
-                  placeholder="0.0"
-                  step="0.1"
-                  min="0"
-                  value={formState[item.key]}
-                  onChange={(e) =>
-                    setFormState((prev) => ({ ...prev, [item.key]: e.target.value }))
-                  }
-                />
-                <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
-                  cm
-                </span>
-              </div>
+              {renderMetricField(
+                item.label,
+                formState[item.key],
+                (val) => setFormState((prev) => ({ ...prev, [item.key]: val })),
+                'cm',
+                '0.0',
+                '0.1',
+                'input-group-sm'
+              )}
             </div>
           ))}
         </div>
@@ -690,23 +897,15 @@ export default function BodyPage() {
             { key: 'LeftCalf', label: 'Left Calf' },
           ].map((item) => (
             <div key={item.key} className="col-md-6">
-              <label className="small theme-text-sub mb-1 text-light-adapt">{item.label}</label>
-              <div className="input-group input-group-sm">
-                <input
-                  type="number"
-                  className="form-control custom-select-dropdown"
-                  placeholder="0.0"
-                  step="0.1"
-                  min="0"
-                  value={formState[item.key]}
-                  onChange={(e) =>
-                    setFormState((prev) => ({ ...prev, [item.key]: e.target.value }))
-                  }
-                />
-                <span className="input-group-text custom-select-dropdown theme-text-title border-secondary">
-                  cm
-                </span>
-              </div>
+              {renderMetricField(
+                item.label,
+                formState[item.key],
+                (val) => setFormState((prev) => ({ ...prev, [item.key]: val })),
+                'cm',
+                '0.0',
+                '0.1',
+                'input-group-sm'
+              )}
             </div>
           ))}
         </div>
@@ -741,7 +940,7 @@ export default function BodyPage() {
           </p>
         </div>
 
-        {!isConfigured && (
+        {(!isConfigured || !hubOptIn || configOpen) && (
           <div
             id="bodyConfigContainer"
             className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-4"
@@ -768,7 +967,7 @@ export default function BodyPage() {
               </div>
             </div>
 
-            {configOpen && (
+            {hubOptIn && configOpen && (
               <div id="bodyHubContent" className="pt-2">
                 {renderMetricInputsGrid(configForm, setConfigForm, true)}
                 <div className="text-center mt-4">
@@ -792,7 +991,7 @@ export default function BodyPage() {
               id="bodyDashboardView"
               className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-4"
             >
-              <div className="d-flex align-items-center justify-content-between mb-3">
+              <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
                 <h5 className="fw-bold theme-text-title mb-0 text-light-adapt">
                   <i
                     className="bi bi-speedometer2 me-2"
@@ -802,14 +1001,17 @@ export default function BodyPage() {
                 </h5>
                 <button
                   type="button"
-                  className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                  className="btn btn-sm btn-outline-secondary px-2 px-sm-3 rounded-pill d-inline-flex align-items-center justify-content-center flex-shrink-0"
                   onClick={handleOpenConfigurationHub}
                   style={{
                     borderColor: 'rgba(255,255,255,0.2)',
                     color: 'var(--accent-color)',
                   }}
+                  title="Edit Configuration"
+                  aria-label="Edit Configuration"
                 >
-                  <i className="bi bi-gear-fill me-1"></i> Edit Configuration
+                  <i className="bi bi-gear-fill"></i>
+                  <span className="d-none d-sm-inline ms-1">Edit Configuration</span>
                 </button>
               </div>
 
@@ -934,18 +1136,14 @@ export default function BodyPage() {
                   ></i>
                   Trunk &amp; Abdomen Progression
                 </h5>
-                <div style={{ maxWidth: '200px' }}>
-                  <select
+                <div style={{ minWidth: '170px', maxWidth: '200px' }}>
+                  <AccentOptionPicker
                     id="trunkFilterSelect"
-                    className="form-select form-select-sm border-secondary custom-select-dropdown"
+                    options={TRUNK_OPTIONS}
                     value={trunkMetric}
-                    onChange={(e) => setTrunkMetric(e.target.value)}
-                  >
-                    <option value="Abdomen">Abdomen</option>
-                    <option value="Chest">Chest</option>
-                    <option value="Shoulders">Shoulders</option>
-                    <option value="Neck">Neck</option>
-                  </select>
+                    onChange={setTrunkMetric}
+                    compact
+                  />
                 </div>
               </div>
 
@@ -985,18 +1183,14 @@ export default function BodyPage() {
                   <i className="bi bi-activity me-2" style={{ color: 'var(--accent-color)' }}></i>
                   Upper Limbs Progression
                 </h5>
-                <div style={{ maxWidth: '220px' }}>
-                  <select
+                <div style={{ minWidth: '180px', maxWidth: '220px' }}>
+                  <AccentOptionPicker
                     id="armsFilterSelect"
-                    className="form-select form-select-sm border-secondary custom-select-dropdown"
+                    options={ARMS_OPTIONS}
                     value={armsMetric}
-                    onChange={(e) => setArmsMetric(e.target.value)}
-                  >
-                    <option value="RightBicep">Right Bicep</option>
-                    <option value="LeftBicep">Left Bicep</option>
-                    <option value="RightForearm">Right Forearm</option>
-                    <option value="LeftForearm">Left Forearm</option>
-                  </select>
+                    onChange={setArmsMetric}
+                    compact
+                  />
                 </div>
               </div>
 
@@ -1039,19 +1233,14 @@ export default function BodyPage() {
                   ></i>
                   Lower Limbs Progression
                 </h5>
-                <div style={{ maxWidth: '220px' }}>
-                  <select
+                <div style={{ minWidth: '180px', maxWidth: '220px' }}>
+                  <AccentOptionPicker
                     id="legsFilterSelect"
-                    className="form-select form-select-sm border-secondary custom-select-dropdown"
+                    options={LEGS_OPTIONS}
                     value={legsMetric}
-                    onChange={(e) => setLegsMetric(e.target.value)}
-                  >
-                    <option value="Glutes">Glutes</option>
-                    <option value="RightThigh">Right Thigh</option>
-                    <option value="LeftThigh">Left Thigh</option>
-                    <option value="RightCalf">Right Calf</option>
-                    <option value="LeftCalf">Left Calf</option>
-                  </select>
+                    onChange={setLegsMetric}
+                    compact
+                  />
                 </div>
               </div>
 
@@ -1148,42 +1337,32 @@ export default function BodyPage() {
                           </label>
                           <input
                             type="date"
-                            className="form-control form-control-sm custom-select-dropdown"
+                            className="form-control form-control-sm theme-input"
                             value={newLogDate}
                             onChange={(e) => setNewLogDate(e.target.value)}
                           />
                         </div>
                         <div className="col-md-4">
-                          <label className="small theme-text-sub mb-1 text-light-adapt">
-                            Weight (kg)
-                          </label>
-                          <input
-                            type="number"
-                            className="form-control form-control-sm custom-select-dropdown"
-                            step="0.1"
-                            min="0"
-                            placeholder="0.0"
-                            value={newLogForm.Weight}
-                            onChange={(e) =>
-                              setNewLogForm((prev) => ({ ...prev, Weight: e.target.value }))
-                            }
-                          />
+                          {renderMetricField(
+                            'Weight (kg)',
+                            newLogForm.Weight,
+                            (val) => setNewLogForm((prev) => ({ ...prev, Weight: val })),
+                            'kg',
+                            '0.0',
+                            '0.1',
+                            'input-group-sm'
+                          )}
                         </div>
                         <div className="col-md-4">
-                          <label className="small theme-text-sub mb-1 text-light-adapt">
-                            Height (m)
-                          </label>
-                          <input
-                            type="number"
-                            className="form-control form-control-sm custom-select-dropdown"
-                            step="0.01"
-                            min="0"
-                            placeholder="1.75"
-                            value={newLogForm.Height}
-                            onChange={(e) =>
-                              setNewLogForm((prev) => ({ ...prev, Height: e.target.value }))
-                            }
-                          />
+                          {renderMetricField(
+                            'Height (m)',
+                            newLogForm.Height,
+                            (val) => setNewLogForm((prev) => ({ ...prev, Height: val })),
+                            'm',
+                            '1.75',
+                            '0.01',
+                            'input-group-sm'
+                          )}
                         </div>
                       </div>
 
@@ -1276,40 +1455,26 @@ export default function BodyPage() {
 
                                 <div className="row g-3 mb-3">
                                   <div className="col-md-6">
-                                    <label className="small theme-text-sub mb-1 text-light-adapt">
-                                      Weight (kg)
-                                    </label>
-                                    <input
-                                      type="number"
-                                      className="form-control form-control-sm custom-select-dropdown"
-                                      step="0.1"
-                                      min="0"
-                                      value={editForm.Weight}
-                                      onChange={(e) =>
-                                        setEditForm((prev) => ({
-                                          ...prev,
-                                          Weight: e.target.value,
-                                        }))
-                                      }
-                                    />
+                                    {renderMetricField(
+                                      'Weight (kg)',
+                                      editForm.Weight,
+                                      (val) => setEditForm((prev) => ({ ...prev, Weight: val })),
+                                      'kg',
+                                      '0.0',
+                                      '0.1',
+                                      'input-group-sm'
+                                    )}
                                   </div>
                                   <div className="col-md-6">
-                                    <label className="small theme-text-sub mb-1 text-light-adapt">
-                                      Height (m)
-                                    </label>
-                                    <input
-                                      type="number"
-                                      className="form-control form-control-sm custom-select-dropdown"
-                                      step="0.01"
-                                      min="0"
-                                      value={editForm.Height}
-                                      onChange={(e) =>
-                                        setEditForm((prev) => ({
-                                          ...prev,
-                                          Height: e.target.value,
-                                        }))
-                                      }
-                                    />
+                                    {renderMetricField(
+                                      'Height (m)',
+                                      editForm.Height,
+                                      (val) => setEditForm((prev) => ({ ...prev, Height: val })),
+                                      'm',
+                                      '1.75',
+                                      '0.01',
+                                      'input-group-sm'
+                                    )}
                                   </div>
                                   {[
                                     { key: 'Neck', label: 'Neck' },
@@ -1327,22 +1492,16 @@ export default function BodyPage() {
                                     { key: 'LeftCalf', label: 'Left Calf' },
                                   ].map((item) => (
                                     <div key={item.key} className="col-md-3">
-                                      <label className="small theme-text-sub mb-1 text-light-adapt">
-                                        {item.label}
-                                      </label>
-                                      <input
-                                        type="number"
-                                        className="form-control form-control-sm custom-select-dropdown"
-                                        step="0.1"
-                                        min="0"
-                                        value={editForm[item.key]}
-                                        onChange={(e) =>
-                                          setEditForm((prev) => ({
-                                            ...prev,
-                                            [item.key]: e.target.value,
-                                          }))
-                                        }
-                                      />
+                                      {renderMetricField(
+                                        item.label,
+                                        editForm[item.key],
+                                        (val) =>
+                                          setEditForm((prev) => ({ ...prev, [item.key]: val })),
+                                        'cm',
+                                        '0.0',
+                                        '0.1',
+                                        'input-group-sm'
+                                      )}
                                     </div>
                                   ))}
                                 </div>

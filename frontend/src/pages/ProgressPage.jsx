@@ -423,6 +423,93 @@ function chooseSafeBreakY(breakPoints, currentY, maxSliceHeightPx, minAdvancePx)
   return hardLimitY;
 }
 
+function AccentOptionPicker({ id, options, value, onChange, minWidth = '210px' }) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (event) => {
+      if (containerRef.current && !containerRef.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  const selectedOption = options.find((opt) => String(opt.value) === String(value));
+  const displayLabel = selectedOption ? selectedOption.label : String(value ?? '');
+
+  return (
+    <div ref={containerRef} className="position-relative" style={{ minWidth }}>
+      <button
+        id={id}
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="form-select form-select-sm custom-select-dropdown text-start d-flex align-items-center justify-content-between w-100"
+        style={{
+          borderColor: open ? 'var(--accent-color)' : 'rgba(148, 163, 184, 0.35)',
+          boxShadow: open
+            ? '0 0 0 0.2rem color-mix(in srgb, var(--accent-color) 28%, transparent)'
+            : undefined,
+        }}
+      >
+        <span className="text-truncate">{displayLabel}</span>
+      </button>
+
+      {open && (
+        <div
+          className="position-absolute start-0 end-0 mt-1 rounded-3 border shadow-lg"
+          style={{
+            zIndex: 1060,
+            backgroundColor: 'var(--bg-card, #1e1e1e)',
+            borderColor: 'var(--accent-color)',
+            maxHeight: '190px',
+            overflowY: 'auto',
+          }}
+        >
+          {options.map((opt) => {
+            const isSelected = String(opt.value) === String(value);
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                onClick={() => {
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+                className="w-100 text-start border-0 d-flex align-items-center justify-content-between px-3"
+                style={{
+                  height: '38px',
+                  backgroundColor: isSelected ? 'var(--accent-color)' : 'transparent',
+                  color: isSelected ? '#111111' : 'var(--text-color, #ffffff)',
+                  fontWeight: isSelected ? 700 : 400,
+                  fontSize: '0.84rem',
+                }}
+                onMouseEnter={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor =
+                      'color-mix(in srgb, var(--accent-color) 22%, transparent)';
+                    e.currentTarget.style.color = 'var(--accent-color)';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                    e.currentTarget.style.color = 'var(--text-color, #ffffff)';
+                  }
+                }}
+              >
+                <span className="text-truncate">{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ProgressPage() {
   const [isConfigured, setIsConfigured] = useState(
     () => localStorage.getItem('progress_configured') === 'true'
@@ -432,8 +519,7 @@ export default function ProgressPage() {
   );
   const [configCardOpen, setConfigCardOpen] = useState(() => {
     const configured = localStorage.getItem('progress_configured') === 'true';
-    const optIn = localStorage.getItem('progress_hub_optin') === 'true';
-    return !(configured || optIn);
+    return !configured;
   });
 
   const [timeframeDays, setTimeframeDays] = useState(30);
@@ -454,18 +540,22 @@ export default function ProgressPage() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const showAnalyticsContent = isConfigured || hubOptIn;
+  const showAnalyticsContent = isConfigured && hubOptIn && !configCardOpen;
 
   const handleToggleHubCheckbox = (checked) => {
     setHubOptIn(checked);
     localStorage.setItem('progress_hub_optin', String(checked));
+    if (!checked) {
+      localStorage.setItem('progress_configured', 'false');
+      setIsConfigured(false);
+    }
   };
 
   const handleSaveConfiguration = () => {
     localStorage.setItem('progress_configured', 'true');
-    localStorage.setItem('progress_hub_optin', 'false');
+    localStorage.setItem('progress_hub_optin', 'true');
     setIsConfigured(true);
-    setHubOptIn(false);
+    setHubOptIn(true);
     setConfigCardOpen(false);
   };
 
@@ -493,7 +583,6 @@ export default function ProgressPage() {
     const sleepData = dates.map((d) => getSleepHoursForDate(sleepLogs, d));
     const waterData = dates.map((d) => getWaterVolumeForDate(waterLogs, d));
 
-    // Workout Volume summary
     const totalVol = workoutData.reduce((a, b) => a + b, 0);
     const workoutActiveDays = workoutData.filter((v) => v > 0).length;
     const workoutBadge =
@@ -505,7 +594,6 @@ export default function ProgressPage() {
           )} kg per session and ${formatCompactAxisNumber(Math.round(totalVol))} kg total volume.`
         : 'Shows daily training volume (kg × reps) across the selected period. No training volume logged yet; recording workout sets will reveal session frequency, average load per session, and progressive overload consistency.';
 
-    // Workout Duration summary
     const totalMin = durationData.reduce((a, b) => a + b, 0);
     const durationActiveDays = durationData.filter((v) => v > 0).length;
     const durationBadge =
@@ -520,7 +608,6 @@ export default function ProgressPage() {
           )}h) total time.`
         : 'Shows time spent training (in minutes) per session day across the selected period. No workout duration logged yet; completing sessions will show training time consistency and average session length.';
 
-    // Body Composition summary
     const validBody = bodyData.filter((v) => v !== null);
     let bodyBadge = 'No logs';
     let bodyAnalysisText =
@@ -556,7 +643,6 @@ export default function ProgressPage() {
       }
     }
 
-    // Body Measurements summary & series
     const regions = extractMeasurementRegions(bodyLogs);
     const regionTabOptions = regions.length > 0 ? ['All', ...regions] : [];
     const activeRegionFilter =
@@ -614,7 +700,6 @@ export default function ProgressPage() {
       }
     }
 
-    // Sleep summary
     const validSleep = sleepData.filter((v) => v !== null);
     let sleepBadge = 'No logs';
     let sleepAnalysisText =
@@ -631,7 +716,6 @@ export default function ProgressPage() {
           : `Monitors nightly sleep hours across ${validSleep.length} logged days: average is ${cleanAvgSleep}h/day, supporting consistent recovery and energy.`;
     }
 
-    // Water summary
     const totalWater = waterData.reduce((a, b) => a + b, 0);
     const waterActiveDays = waterData.filter((v) => v > 0).length;
     let waterBadge = 'No logs';
@@ -654,7 +738,6 @@ export default function ProgressPage() {
             )}L total), supporting steady hydration.`;
     }
 
-    // Overlay summary
     let overlayAnalysisText =
       'Compares workout volume (kg), sleep (h), and water (L) side by side over time to see how rest and hydration align with training output.';
     if (validSleep.length > 0 && avgSleep < 6.5 && totalVol > 5000) {
@@ -665,7 +748,6 @@ export default function ProgressPage() {
         'Compares workout volume (kg), sleep (h), and water (L) over time: solid sleep duration supports training output and daily hydration habits.';
     }
 
-    // Correlation insights
     const insights = [];
     if (validSleep.length > 0 && avgSleep < 6.5 && workoutActiveDays >= 3) {
       insights.push({
@@ -1172,53 +1254,60 @@ export default function ProgressPage() {
             <div className="card rounded-4 shadow-lg border-secondary theme-card p-3 mb-3">
               <div className="d-flex flex-wrap justify-content-between align-items-center gap-3">
                 <div className="d-flex align-items-center gap-2">
-                  <label className="small fw-bold theme-text-title text-light-adapt mb-0">
+                  <label
+                    htmlFor="analyticsTimeframe"
+                    className="small fw-bold theme-text-title text-light-adapt mb-0"
+                  >
                     <i
                       className="bi bi-calendar3 me-1"
                       style={{ color: 'var(--accent-color)' }}
                     ></i>{' '}
                     Timeframe:
                   </label>
-                  <select
+                  <AccentOptionPicker
                     id="analyticsTimeframe"
-                    className="form-select form-select-sm custom-select-dropdown w-auto"
+                    options={TIMEFRAME_OPTIONS}
                     value={timeframeDays}
-                    onChange={(e) => setTimeframeDays(parseInt(e.target.value, 10))}
-                  >
-                    {TIMEFRAME_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setTimeframeDays(parseInt(val, 10))}
+                    minWidth="215px"
+                  />
                 </div>
                 <div className="d-flex align-items-center gap-2 flex-wrap no-export">
                   <button
                     type="button"
-                    className="btn btn-sm btn-outline-warning fw-bold rounded-pill px-3"
+                    className="btn btn-sm btn-outline-warning fw-bold rounded-pill px-3 d-inline-flex align-items-center justify-content-center"
                     disabled={isExporting}
                     onClick={handleExportReportPDF}
+                    title="Export PDF"
+                    aria-label="Export PDF"
                   >
-                    <i className="bi bi-file-earmark-pdf-fill me-1"></i> Export PDF
+                    <i className="bi bi-file-earmark-pdf-fill"></i>
+                    <span className="d-none d-sm-inline ms-1">Export PDF</span>
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm btn-outline-info fw-bold rounded-pill px-3"
+                    className="btn btn-sm btn-outline-info fw-bold rounded-pill px-3 d-inline-flex align-items-center justify-content-center"
                     disabled={isExporting}
                     onClick={handleExportReportImage}
+                    title="Save Image"
+                    aria-label="Save Image"
                   >
-                    <i className="bi bi-image me-1"></i> Save Image
+                    <i className="bi bi-image"></i>
+                    <span className="d-none d-sm-inline ms-1">Save Image</span>
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                    className="btn btn-sm btn-outline-secondary px-3 rounded-pill d-inline-flex align-items-center justify-content-center"
                     style={{
                       borderColor: 'rgba(255,255,255,0.2)',
                       color: 'var(--accent-color)',
                     }}
                     onClick={handleOpenConfigurationHub}
+                    title="Edit Configurations"
+                    aria-label="Edit Configurations"
                   >
-                    <i className="bi bi-gear-fill me-1"></i> Edit Settings
+                    <i className="bi bi-gear-fill"></i>
+                    <span className="d-none d-sm-inline ms-1">Edit Configuration</span>
                   </button>
                 </div>
               </div>

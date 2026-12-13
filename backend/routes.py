@@ -19,6 +19,7 @@ from backend.models import (
     Post,
     Story,
     User,
+    UserBlock,
     UserNotification,
 )
 
@@ -74,6 +75,36 @@ def verify_user_password(user, raw_password):
         return check_password_hash(user.password_hash, raw_password)
     except ValueError:
         return user.password_hash == raw_password
+
+
+def resolve_user_by_identifier(raw_identifier):
+    cleaned = (raw_identifier or "").strip()
+    if not cleaned:
+        return None
+    normalized = normalize_bip_username(cleaned)
+    if normalized:
+        by_handle = User.query.filter_by(bip_username=normalized).first()
+        if by_handle:
+            return by_handle
+    return User.query.filter(
+        (User.username.ilike(cleaned)) | (User.email.ilike(cleaned.lower()))
+    ).first()
+
+
+def get_bilateral_blocked_user_ids(user_id):
+    if not user_id:
+        return set()
+    rows = UserBlock.query.filter(
+        (UserBlock.blocker_id == user_id) | (UserBlock.blocked_id == user_id)
+    ).all()
+    blocked_ids = set()
+    for row in rows:
+        if row.blocker_id == user_id:
+            blocked_ids.add(row.blocked_id)
+        if row.blocked_id == user_id:
+            blocked_ids.add(row.blocker_id)
+    blocked_ids.discard(user_id)
+    return blocked_ids
 
 
 def serialize_user(user):
@@ -411,6 +442,87 @@ def log_water():
     return jsonify({"status": "success", "amount": amount, "date": log_date}), 200
 
 
+@main_bp.route("/bip/users/blocked", methods=["GET"])
+@jwt_required()
+def list_blocked_users():
+    user = get_authenticated_user()
+    if not user:
+        return jsonify({"status": "error", "message": "User not found."}), 404
+
+    i_blocked = UserBlock.query.filter_by(blocker_id=user.id).all()
+    blocked_me = UserBlock.query.filter_by(blocked_id=user.id).all()
+
+    blocked_users_list = []
+    for row in i_blocked:
+        target = User.query.get(row.blocked_id)
+        if target:
+            blocked_users_list.append({
+                "id": target.id,
+                "username": get_bip_handle(target),
+            })
+
+    blocked_by_users_list = []
+    for row in blocked_me:
+        other = User.query.get(row.blocker_id)
+        if other:
+            blocked_by_users_list.append({
+                "id": other.id,
+                "username": get_bip_handle(other),
+            })
+
+    return jsonify({
+        "status": "success",
+        "blocked_users": blocked_users_list,
+        "blocked_by_users": blocked_by_users_list,
+    }), 200
+
+
+@main_bp.route("/bip/users/block", methods=["POST"])
+@jwt_required()
+def block_bip_user():
+    user = get_authenticated_user()
+    if not user:
+        return jsonify({"status": "error", "message": "User not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    blocked_user_id = data.get("blocked_user_id")
+    blocked_username = (data.get("blocked_username") or "").strip()
+
+    target_user = None
+    if blocked_user_id is not None:
+        try:
+            target_user = User.query.get(int(blocked_user_id))
+        except (ValueError, TypeError):
+            target_user = None
+
+    if not target_user and blocked_username:
+        target_user = resolve_user_by_identifier(blocked_username)
+
+    if not target_user:
+        return jsonify({"status": "error", "message": "Target user not found."}), 404
+
+    if target_user.id == user.id:
+        return jsonify({"status": "error", "message": "You cannot block yourself."}), 400
+
+    existing = UserBlock.query.filter_by(
+        blocker_id=user.id,
+        blocked_id=target_user.id,
+    ).first()
+
+    if not existing:
+        block_entry = UserBlock(blocker_id=user.id, blocked_id=target_user.id)
+        db.session.add(block_entry)
+        db.session.commit()
+
+    return jsonify({
+        "status": "success",
+        "blocked_user": {
+            "id": target_user.id,
+            "username": get_bip_handle(target_user),
+        },
+    }), 200
+
+
 @main_bp.route("/bip/posts", methods=["GET", "POST"])
 @jwt_required()
 def handle_bip_posts():
@@ -449,7 +561,10 @@ def handle_bip_posts():
         db.session.commit()
         return jsonify({"status": "success", "post": new_post.to_dict()}), 201
 
+    blocked_ids = get_bilateral_blocked_user_ids(user.id if user else None)
     posts = Post.query.filter_by(is_deleted=False).order_by(Post.created_at.desc()).all()
+    if blocked_ids:
+        posts = [p for p in posts if p.user_id not in blocked_ids]
     return jsonify([p.to_dict() for p in posts]), 200
 
 
@@ -510,7 +625,10 @@ def handle_bip_stories():
         db.session.commit()
         return jsonify({"status": "success", "story": new_story.to_dict()}), 201
 
+    blocked_ids = get_bilateral_blocked_user_ids(user.id if user else None)
     stories = Story.query.filter_by(is_deleted=False).order_by(Story.created_at.desc()).all()
+    if blocked_ids:
+        stories = [s for s in stories if s.user_id not in blocked_ids]
     return jsonify([s.to_dict() for s in stories]), 200
 
 

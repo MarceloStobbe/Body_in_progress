@@ -63,8 +63,8 @@ const FEATURE_CARDS = [
 
 export default function HomePage() {
   return (
-    <div style={{ '--accent-color': SITE_ACCENT_COLOR }}>
-      <div className="mb-4 text-center">
+    <div style={{ '--accent-color': SITE_ACCENT_COLOR, overflowX: 'hidden' }}>
+      <div className="mb-3 text-center">
         <img
           src="/img/bodyinprogress.png"
           alt="Body in Progress - Your Workout App"
@@ -73,40 +73,41 @@ export default function HomePage() {
         />
       </div>
 
-      <div className="py-3 text-center">
-        <h2
-          className="fw-bold fst-italic text-light-adapt mb-3"
-          style={{ fontSize: 'clamp(1.3rem, 3.5vw, 1.9rem)' }}
+      <div className="py-2 text-center">
+        <div
+          className="d-flex flex-nowrap align-items-start justify-content-between w-100 gap-1 gap-sm-3 mb-4"
+          style={{ overflowX: 'hidden' }}
         >
-          Customize Your Experience
-        </h2>
-
-        <div className="mb-4 d-flex justify-content-center">
-          <img
-            src="/img/customize.png"
-            alt="Theme Options Preview"
-            className="img-fluid rounded-4"
-            style={{ maxWidth: '760px', width: '100%', objectFit: 'contain' }}
-          />
-        </div>
-
-        <div className="row row-cols-2 row-cols-sm-3 row-cols-md-5 g-3 justify-content-center mb-4">
           {FEATURE_ICONS.map((item) => (
-            <div key={item.label} className="col">
-              <div className="d-flex flex-column align-items-center justify-content-center py-2">
-                <i
-                  className={`bi ${item.icon} mb-2`}
-                  style={{ color: SITE_ACCENT_COLOR, fontSize: '1.65rem' }}
-                ></i>
-                <span className="text-light fw-semibold small" style={{ color: '#ffffff' }}>
-                  {item.label}
-                </span>
-              </div>
+            <div
+              key={item.label}
+              className="d-flex flex-column align-items-center justify-content-start"
+              style={{ flex: '1 1 0', minWidth: 0 }}
+            >
+              <i
+                className={`bi ${item.icon} mb-2`}
+                style={{
+                  color: SITE_ACCENT_COLOR,
+                  fontSize: 'clamp(1.2rem, 3.5vw, 2.45rem)',
+                  lineHeight: 1,
+                }}
+              ></i>
+              <span
+                className="text-light fw-semibold text-center w-100"
+                style={{
+                  color: '#ffffff',
+                  fontSize: 'clamp(0.55rem, 1.45vw, 0.9rem)',
+                  lineHeight: 1.2,
+                  overflowWrap: 'anywhere',
+                }}
+              >
+                {item.label}
+              </span>
             </div>
           ))}
         </div>
 
-        <div className="mb-3">
+        <div className="mt-2 mb-4 pt-2 pb-2">
           <Link
             to="/login"
             className="btn btn-lg px-5 py-3 fw-bold rounded-pill shadow-lg text-uppercase btn-get-started"
@@ -119,6 +120,24 @@ export default function HomePage() {
           >
             Get Started Free
           </Link>
+        </div>
+
+        <div className="pt-4 mt-2 border-top border-secondary">
+          <h2
+            className="fw-bold fst-italic text-light-adapt mb-3"
+            style={{ fontSize: 'clamp(1.3rem, 3.5vw, 1.9rem)' }}
+          >
+            Customize Your Experience
+          </h2>
+
+          <div className="mb-3 d-flex justify-content-center">
+            <img
+              src="/img/customize.png"
+              alt="Theme Options Preview"
+              className="img-fluid rounded-4"
+              style={{ maxWidth: '760px', width: '100%', objectFit: 'contain' }}
+            />
+          </div>
         </div>
       </div>
 

@@ -2,61 +2,120 @@ const TERMS_SECTIONS = [
   {
     id: 'acceptance-of-terms',
     icon: 'bi-check-circle-fill',
-    title: '1. Acceptance of Terms',
+    title: '1. Acceptance of Terms & Eligibility',
     paragraphs: [
       <>
-        By accessing and using Body in Progress (BIP), you agree to comply with and be bound by
-        these Terms of Service. If you do not agree to these terms, you should refrain from using
-        the platform and its features.
+        By accessing, registering for, or using Body in Progress (BIP), you agree to comply with
+        these Terms of Service and all applicable laws. If you do not agree with any part of these
+        terms, you must not use the platform.
+      </>,
+      <>
+        You agree to provide accurate registration and profile information and to use BIP only for
+        lawful, personal fitness, wellness, and community purposes.
       </>,
     ],
   },
   {
-    id: 'user-responsibilities',
+    id: 'account-security-handles',
     icon: 'bi-person-badge-fill',
-    title: '2. User Responsibilities & Account Security',
+    title: '2. Account Security & Unique Handles',
     paragraphs: [
       <>
-        You are responsible for maintaining the confidentiality of your account settings, saved
-        parameters, and local data. You agree to use the application solely for personal tracking,
-        fitness management, and authorized activities.
+        You are responsible for safeguarding your login credentials, active session tokens, and
+        account settings. Any activity occurring under your authenticated account is your
+        responsibility, so notify support or administrators promptly if you suspect unauthorized
+        access.
+      </>,
+      <>
+        Unique <code className="text-warning">@bip_username</code> handles must follow formatting
+        rules and must not impersonate others, infringe rights, or use abusive or misleading
+        names.
+      </>,
+    ],
+  },
+  {
+    id: 'user-content-stories-media',
+    icon: 'bi-card-image',
+    title: '3. User Content, Square Media & 24-Hour Stories',
+    paragraphs: [
+      <>
+        You retain ownership of the photos, videos, captions, and comments you submit to BIP, and
+        you grant BIP the right to host, format (including 1:1 square framing and cropping), and
+        display that content within the platform so its social features can function.
+      </>,
+      <>
+        Stories are temporary and expire automatically after 24 hours. You must only upload media
+        and captions that you have the right to share, and you must not post illegal, defamatory,
+        non-consensual, sexually explicit, hateful, harassing, or infringing content.
+      </>,
+    ],
+  },
+  {
+    id: 'blocking-reporting-moderation',
+    icon: 'bi-shield-fill-check',
+    title: '4. Blocking, Reporting & Account Enforcement',
+    paragraphs: [
+      <>
+        Users may report posts or stories that violate community standards and may use blocking
+        controls (including bilateral blocking) to prevent unwanted visibility and interaction
+        between blocked and blocking users. Submitting false, malicious, or repetitive abuse
+        reports is prohibited.
+      </>,
+      <>
+        Administrators may review reported items, remove violating posts or stories, send
+        moderation notifications, log administrative actions, and temporarily deactivate, ban, or
+        delete accounts involved in improper use or policy violations.
       </>,
     ],
   },
   {
     id: 'health-fitness-disclaimer',
     icon: 'bi-heart-pulse-fill',
-    title: '3. Health & Fitness Disclaimer',
+    title: '5. Health, Nutrition & Fitness Disclaimer',
     paragraphs: [
       <>
-        Body in Progress provides fitness tracking, sleep insights, body metric logs, and hydration
-        monitoring tools for informational purposes only. The platform does not offer medical
-        advice. Always consult a qualified healthcare professional before starting any physical workout
-        or dietary regimen.
+        Body in Progress provides workout tracking, body metric logs, sleep insights, hydration
+        logging, and general wellness tools for informational and organizational purposes only. BIP
+        does not provide medical, clinical, diagnostic, or nutritional advice.
+      </>,
+      <>
+        Always consult a qualified physician or healthcare professional before beginning or
+        changing any exercise program, hydration routine, or diet, and stop immediately if you
+        experience pain, dizziness, or adverse symptoms.
       </>,
     ],
   },
   {
-    id: 'media-streams',
+    id: 'third-party-media-streams',
     icon: 'bi-music-note-list',
-    title: '4. Media Streams & Audio Content',
+    title: '6. Third-Party Media, Music & Audio Streams',
     paragraphs: [
       <>
-        The Training Playlist &amp; Audio Hub aggregates third-party streaming channels for training
-        purposes. All audio broadcasts belong to their respective rights holders and public streaming
-        networks.
+        Features such as song search/previews and training audio or radio streams rely on
+        third-party catalogs, broadcasters, and streaming networks. All underlying tracks,
+        broadcasts, and trademarks belong to their respective rights holders.
+      </>,
+      <>
+        BIP does not warrant continuous availability or uninterrupted playback of third-party audio
+        streams or external media sources.
       </>,
     ],
   },
   {
-    id: 'modifications-availability',
+    id: 'modifications-availability-liability',
     icon: 'bi-gear-wide-connected',
-    title: '5. Modifications & Availability',
+    title: '7. Service Changes, Availability & Limitation of Liability',
     paragraphs: [
       <>
-        We reserve the right to modify, update, or discontinue features of Body in Progress at any
-        time. Continued use of the platform following updates constitutes acceptance of the revised
-        Terms of Service.
+        We may modify, update, suspend, or discontinue any part of Body in Progress—including
+        feed mechanics, story expiration rules, storage behavior, or moderation workflows—at any
+        time without prior notice.
+      </>,
+      <>
+        To the maximum extent permitted by law, BIP is provided on an &ldquo;as is&rdquo; and
+        &ldquo;as available&rdquo; basis without warranties of any kind, and we are not liable for
+        indirect, incidental, or consequential damages or data loss arising from your use of the
+        platform.
       </>,
     ],
   },
@@ -86,7 +145,8 @@ export default function TermsPage() {
           </div>
           <h3 className="fw-bold theme-text-title mb-1 text-light-adapt">Terms of Service</h3>
           <p className="small theme-text-sub text-light-adapt">
-            Please read these rules and guidelines carefully before using Body in Progress.
+            Last updated: December 13, 2026 — Please read these rules and guidelines carefully
+            before using Body in Progress.
           </p>
         </div>
 
@@ -106,7 +166,7 @@ export default function TermsPage() {
                   <p
                     key={pIndex}
                     className={`small theme-text-sub text-light-adapt lh-base ${
-                      isLast && pIndex === section.paragraphs.length - 1 ? 'mb-0' : ''
+                      isLast && pIndex === section.paragraphs.length - 1 ? 'mb-0' : 'mb-2'
                     }`}
                   >
                     {content}

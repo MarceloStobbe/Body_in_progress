@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 
 function getAuthHeaders() {
@@ -14,13 +14,33 @@ function getAuthHeaders() {
   return headers;
 }
 
+function isLightThemeActive() {
+  const bodyTheme = (document.body.getAttribute('data-theme') || '').toLowerCase();
+  if (bodyTheme === 'light') return true;
+  if (bodyTheme === 'dark') return false;
+
+  const storedTheme = (
+    localStorage.getItem('BIP_theme') ||
+    localStorage.getItem('bip_theme') ||
+    localStorage.getItem('theme') ||
+    'dark'
+  ).toLowerCase();
+
+  return storedTheme.includes('light') || document.body.classList.contains('light-mode');
+}
+
 export default function NotificationsPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
 
+  const [isLightMode, setIsLightMode] = useState(isLightThemeActive);
   const [notifications, setNotifications] = useState([]);
   const [reports, setReports] = useState([]);
   const [users, setUsers] = useState([]);
+
+  const [mailFolder, setMailFolder] = useState('received');
+  const [showCompose, setShowCompose] = useState(!isAdmin);
+  const [showAccountManagement, setShowAccountManagement] = useState(false);
 
   const [subject, setSubject] = useState('');
   const [category, setCategory] = useState('feedback');
@@ -32,6 +52,60 @@ export default function NotificationsPage() {
   const [userActionReason, setUserActionReason] = useState('');
   const [feedbackBanner, setFeedbackBanner] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
+
+  useEffect(() => {
+    const syncTheme = () => setIsLightMode(isLightThemeActive());
+    syncTheme();
+
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
+    window.addEventListener('storage', syncTheme);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('storage', syncTheme);
+    };
+  }, []);
+
+  const palette = useMemo(() => {
+    if (isLightMode) {
+      return {
+        cardBg: '#ffffff',
+        cardBorder: '#d0d7de',
+        itemBg: '#f6f8fa',
+        itemBorder: '#d8dee4',
+        inputBg: '#ffffff',
+        inputColor: '#111827',
+        placeholderColor: '#6b7280',
+        inputBorder: '#6b7280',
+        textPrimary: '#111827',
+        textMuted: '#4b5563',
+        navActiveBg: 'var(--accent-color)',
+        navActiveText: '#111111',
+      };
+    }
+    return {
+      cardBg: '#18181b',
+      cardBorder: '#2e2e36',
+      itemBg: '#121215',
+      itemBorder: '#2c2c35',
+      inputBg: '#141417',
+      inputColor: '#ffffff',
+      placeholderColor: '#cbd5e1',
+      inputBorder: '#71717a',
+      textPrimary: '#ffffff',
+      textMuted: '#d4d4d8',
+      navActiveBg: 'var(--accent-color)',
+      navActiveText: '#111111',
+    };
+  }, [isLightMode]);
 
   const loadData = useCallback(async () => {
     setErrorBanner('');
@@ -85,8 +159,31 @@ export default function NotificationsPage() {
     setReplyDrafts({});
     setModerationReasons({});
     setSelectedUserId('');
+    setShowCompose(!isAdmin);
+    setShowAccountManagement(false);
     loadData();
   }, [loadData, user?.id, isAdmin]);
+
+  const receivedNotifications = useMemo(() => {
+    if (!user?.id) return [];
+    return notifications.filter((n) => {
+      if (isAdmin) {
+        return n.recipient_id === user.id || (n.recipient_id === null && n.sender_id !== user.id);
+      }
+      return n.recipient_id === user.id || n.sender_id !== user.id;
+    });
+  }, [notifications, user?.id, isAdmin]);
+
+  const sentNotifications = useMemo(() => {
+    if (!user?.id) return [];
+    return notifications.filter((n) => n.sender_id === user.id);
+  }, [notifications, user?.id]);
+
+  const visibleNotifications = isAdmin
+    ? mailFolder === 'sent'
+      ? sentNotifications
+      : receivedNotifications
+    : notifications;
 
   const handleSendNotification = async (e) => {
     e.preventDefault();
@@ -242,13 +339,68 @@ export default function NotificationsPage() {
     }
   };
 
+  const scopedFieldStyle = {
+    backgroundColor: palette.inputBg,
+    color: palette.inputColor,
+    borderColor: palette.inputBorder,
+    caretColor: palette.inputColor,
+  };
+
   return (
-    <div className="row justify-content-center">
+    <div
+      className="row justify-content-center bip-notif-scope"
+      style={{ color: palette.textPrimary }}
+    >
+      <style>{`
+        .bip-notif-scope .bip-field,
+        .bip-notif-scope .bip-field:focus,
+        .bip-notif-scope .bip-field option {
+          background-color: ${palette.inputBg} !important;
+          color: ${palette.inputColor} !important;
+          border-color: ${palette.inputBorder} !important;
+          caret-color: ${palette.inputColor} !important;
+        }
+        .bip-notif-scope .bip-field::placeholder {
+          color: ${palette.placeholderColor} !important;
+          opacity: 1 !important;
+        }
+      `}</style>
+
       <div className="col-lg-10">
-        <div className="d-flex align-items-center justify-content-between mb-4">
+        <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4">
           <h2 className="fw-bold mb-0" style={{ color: 'var(--accent-color)' }}>
-            {isAdmin ? 'Admin Board & Notifications' : 'Notifications & Messages'}
+            {isAdmin ? 'Admin Mailbox & Notifications' : 'Notifications & Messages'}
           </h2>
+
+          {isAdmin && (
+            <div className="d-flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="btn fw-bold rounded-pill px-3 py-2 small"
+                style={{
+                  backgroundColor: 'var(--accent-color)',
+                  color: '#111111',
+                  border: '1px solid var(--accent-color)',
+                }}
+                onClick={() => setShowCompose(true)}
+              >
+                + New Notification
+              </button>
+
+              <button
+                type="button"
+                className="btn fw-bold rounded-pill px-3 py-2 small"
+                style={{
+                  backgroundColor: showAccountManagement ? 'var(--accent-color)' : 'transparent',
+                  color: showAccountManagement ? '#111111' : palette.textPrimary,
+                  border: `1px solid ${palette.cardBorder}`,
+                }}
+                onClick={() => setShowAccountManagement((prev) => !prev)}
+              >
+                User Account Management
+              </button>
+            </div>
+          )}
         </div>
 
         {feedbackBanner && (
@@ -262,139 +414,254 @@ export default function NotificationsPage() {
           </div>
         )}
 
-        <div className="card rounded-4 p-4 mb-4 border bg-dark text-light">
-          <h5 className="fw-bold mb-3" style={{ color: 'var(--accent-color)' }}>
-            Send Comment, Complaint or Suggestion
-          </h5>
-          <form onSubmit={handleSendNotification}>
-            <div className="row g-2 mb-2">
-              <div className="col-md-4">
-                <select
-                  className="form-select bg-black text-light border-secondary"
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                >
-                  <option value="feedback">Suggestion / Comment</option>
-                  <option value="complaint">Complaint</option>
-                </select>
+        {showCompose && (
+          <div
+            className="card rounded-4 p-4 mb-4"
+            style={{
+              backgroundColor: palette.cardBg,
+              borderColor: palette.cardBorder,
+              color: palette.textPrimary,
+            }}
+          >
+            <h5 className="fw-bold mb-3" style={{ color: 'var(--accent-color)' }}>
+              {isAdmin ? 'Write Notification / Comment' : 'Send Comment, Complaint or Suggestion'}
+            </h5>
+            <form onSubmit={handleSendNotification}>
+              <div className="row g-2 mb-2">
+                <div className="col-md-4">
+                  <select
+                    className="form-select bip-field"
+                    style={scopedFieldStyle}
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                  >
+                    <option value="feedback">Suggestion / Comment</option>
+                    <option value="complaint">Complaint</option>
+                    {isAdmin && <option value="announcement">Notification</option>}
+                  </select>
+                </div>
+                <div className="col-md-8">
+                  <input
+                    type="text"
+                    className="form-control bip-field"
+                    style={scopedFieldStyle}
+                    placeholder="Subject"
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                  />
+                </div>
               </div>
-              <div className="col-md-8">
-                <input
-                  type="text"
-                  className="form-control bg-black text-light border-secondary"
-                  placeholder="Subject"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                />
+              <div className="mb-3">
+                <textarea
+                  className="form-control bip-field"
+                  style={scopedFieldStyle}
+                  rows="3"
+                  placeholder="Write your message..."
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                ></textarea>
               </div>
-            </div>
-            <div className="mb-3">
-              <textarea
-                className="form-control bg-black text-light border-secondary"
-                rows="3"
-                placeholder="Write your message..."
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-              ></textarea>
-            </div>
-            <button
-              type="submit"
-              className="btn fw-bold rounded-pill px-4"
-              style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
-            >
-              Send Message
-            </button>
-          </form>
-        </div>
+              <button
+                type="submit"
+                className="btn fw-bold rounded-pill px-4"
+                style={{ backgroundColor: 'var(--accent-color)', color: '#111111' }}
+              >
+                Send Message
+              </button>
+            </form>
+          </div>
+        )}
 
-        <div className="card rounded-4 p-4 mb-4 border bg-dark text-light">
-          <h5 className="fw-bold mb-3" style={{ color: 'var(--accent-color)' }}>
-            Inbox & Notifications
-          </h5>
-          {notifications.length === 0 ? (
-            <p className="small text-secondary mb-0">No notifications yet.</p>
-          ) : (
-            <div className="d-flex flex-column gap-3">
-              {notifications.map((n) => (
-                <div
-                  key={n.id}
-                  className="p-3 rounded-3 border border-secondary"
-                  style={{ backgroundColor: '#141417' }}
-                >
-                  <div className="d-flex justify-content-between align-items-center mb-1">
-                    <strong>{n.subject || n.category}</strong>
-                    <div className="d-flex align-items-center gap-2">
-                      <span className="small text-secondary">{n.created_at}</span>
-                      {!n.is_read && n.recipient_id === user?.id && (
+        <div
+          className="card rounded-4 p-4 mb-4"
+          style={{
+            backgroundColor: palette.cardBg,
+            borderColor: palette.cardBorder,
+            color: palette.textPrimary,
+          }}
+        >
+          <div className="row g-3">
+            {isAdmin && (
+              <div className="col-md-3">
+                <div className="d-flex flex-md-column gap-2">
+                  <button
+                    type="button"
+                    className="btn text-start fw-semibold rounded-3 px-3 py-2"
+                    style={{
+                      backgroundColor:
+                        mailFolder === 'received' ? palette.navActiveBg : palette.itemBg,
+                      color: mailFolder === 'received' ? palette.navActiveText : palette.textPrimary,
+                      border: `1px solid ${palette.itemBorder}`,
+                    }}
+                    onClick={() => setMailFolder('received')}
+                  >
+                    Receive Emails ({receivedNotifications.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn text-start fw-semibold rounded-3 px-3 py-2"
+                    style={{
+                      backgroundColor:
+                        mailFolder === 'sent' ? palette.navActiveBg : palette.itemBg,
+                      color: mailFolder === 'sent' ? palette.navActiveText : palette.textPrimary,
+                      border: `1px solid ${palette.itemBorder}`,
+                    }}
+                    onClick={() => setMailFolder('sent')}
+                  >
+                    Send Emails ({sentNotifications.length})
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className={isAdmin ? 'col-md-9' : 'col-12'}>
+              <h5 className="fw-bold mb-3" style={{ color: 'var(--accent-color)' }}>
+                {isAdmin
+                  ? mailFolder === 'sent'
+                    ? 'Sent Emails'
+                    : 'Received Emails'
+                  : 'Inbox & Notifications'}
+              </h5>
+
+              {visibleNotifications.length === 0 ? (
+                <p className="small mb-0" style={{ color: palette.textMuted }}>
+                  {isAdmin && mailFolder === 'sent'
+                    ? 'No sent emails yet.'
+                    : 'No notifications yet.'}
+                </p>
+              ) : (
+                <div className="d-flex flex-column gap-3">
+                  {visibleNotifications.map((n) => (
+                    <div
+                      key={n.id}
+                      className="p-3 rounded-3"
+                      style={{
+                        backgroundColor: palette.itemBg,
+                        border: `1px solid ${palette.itemBorder}`,
+                        color: palette.textPrimary,
+                      }}
+                    >
+                      <div className="d-flex justify-content-between align-items-center mb-1 gap-2">
+                        <strong style={{ color: palette.textPrimary }}>
+                          {n.subject || n.category}
+                        </strong>
+                        <div className="d-flex align-items-center gap-2">
+                          <span className="small" style={{ color: palette.textMuted }}>
+                            {n.created_at}
+                          </span>
+                          {!n.is_read && n.recipient_id === user?.id && (
+                            <button
+                              type="button"
+                              className="btn btn-sm py-0 px-2"
+                              style={{
+                                color: palette.textPrimary,
+                                border: `1px solid ${palette.inputBorder}`,
+                              }}
+                              onClick={() => handleMarkRead(n.id)}
+                            >
+                              Mark read
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="small mb-2" style={{ color: palette.textPrimary }}>
+                        {n.message}
+                      </p>
+                      <div className="input-group input-group-sm">
+                        <input
+                          type="text"
+                          className="form-control bip-field"
+                          style={scopedFieldStyle}
+                          placeholder="Write a reply..."
+                          value={replyDrafts[n.id] || ''}
+                          onChange={(e) =>
+                            setReplyDrafts((prev) => ({ ...prev, [n.id]: e.target.value }))
+                          }
+                        />
                         <button
                           type="button"
-                          className="btn btn-sm btn-outline-light py-0 px-2"
-                          onClick={() => handleMarkRead(n.id)}
+                          className="btn fw-semibold"
+                          style={{
+                            backgroundColor: 'var(--accent-color)',
+                            color: '#111111',
+                          }}
+                          onClick={() => handleReply(n)}
                         >
-                          Mark read
+                          Reply
                         </button>
-                      )}
+                      </div>
                     </div>
-                  </div>
-                  <p className="small mb-2">{n.message}</p>
-                  <div className="input-group input-group-sm">
-                    <input
-                      type="text"
-                      className="form-control bg-black text-light border-secondary"
-                      placeholder="Write a reply..."
-                      value={replyDrafts[n.id] || ''}
-                      onChange={(e) =>
-                        setReplyDrafts((prev) => ({ ...prev, [n.id]: e.target.value }))
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-outline-warning"
-                      onClick={() => handleReply(n)}
-                    >
-                      Reply
-                    </button>
-                  </div>
+                  ))}
                 </div>
-              ))}
+              )}
             </div>
-          )}
+          </div>
         </div>
 
         {isAdmin && (
           <>
-            <div className="card rounded-4 p-4 mb-4 border bg-dark text-light">
+            <div
+              className="card rounded-4 p-4 mb-4"
+              style={{
+                backgroundColor: palette.cardBg,
+                borderColor: palette.cardBorder,
+                color: palette.textPrimary,
+              }}
+            >
               <h5 className="fw-bold mb-3" style={{ color: 'var(--accent-color)' }}>
                 Reported Content Moderation
               </h5>
               {reports.length === 0 ? (
-                <p className="small text-secondary mb-0">No reports submitted.</p>
+                <p className="small mb-0" style={{ color: palette.textMuted }}>
+                  No reports submitted.
+                </p>
               ) : (
                 <div className="d-flex flex-column gap-3">
                   {reports.map((rep) => (
                     <div
                       key={rep.id}
-                      className="p-3 rounded-3 border border-secondary"
-                      style={{ backgroundColor: '#141417' }}
+                      className="p-3 rounded-3"
+                      style={{
+                        backgroundColor: palette.itemBg,
+                        border: `1px solid ${palette.itemBorder}`,
+                        color: palette.textPrimary,
+                      }}
                     >
                       <div className="d-flex justify-content-between align-items-center mb-1">
-                        <strong>
+                        <strong style={{ color: palette.textPrimary }}>
                           Report #{rep.id} - {rep.target_type} #{rep.target_id}
                         </strong>
                         <span className="badge bg-secondary">{rep.status}</span>
                       </div>
-                      <p className="small mb-1">Reason: {rep.reason}</p>
-                      {rep.details && <p className="small text-secondary mb-2">{rep.details}</p>}
+                      <p className="small mb-1" style={{ color: palette.textPrimary }}>
+                        Reason: {rep.reason}
+                      </p>
+                      {rep.details && (
+                        <p className="small mb-2" style={{ color: palette.textMuted }}>
+                          {rep.details}
+                        </p>
+                      )}
                       {rep.target && (
-                        <div className="p-2 mb-2 rounded bg-black small">
-                          {rep.target.caption || rep.target.username || rep.target.email || 'Target item'}
+                        <div
+                          className="p-2 mb-2 rounded small"
+                          style={{
+                            backgroundColor: palette.cardBg,
+                            color: palette.textPrimary,
+                            border: `1px solid ${palette.cardBorder}`,
+                          }}
+                        >
+                          {rep.target.caption ||
+                            rep.target.username ||
+                            rep.target.email ||
+                            'Target item'}
                         </div>
                       )}
                       {rep.status === 'open' && (
                         <div className="d-flex flex-column flex-md-row gap-2">
                           <input
                             type="text"
-                            className="form-control form-control-sm bg-black text-light border-secondary"
+                            className="form-control form-control-sm bip-field"
+                            style={scopedFieldStyle}
                             placeholder="Notification reason for user..."
                             value={moderationReasons[rep.id] || ''}
                             onChange={(e) =>
@@ -411,11 +678,15 @@ export default function NotificationsPage() {
                               handleResolveReport(rep.id, 'delete_content', rep.reason)
                             }
                           >
-                            Delete Content & Notify
+                            Delete Content &amp; Notify
                           </button>
                           <button
                             type="button"
-                            className="btn btn-sm btn-outline-secondary"
+                            className="btn btn-sm"
+                            style={{
+                              color: palette.textPrimary,
+                              border: `1px solid ${palette.inputBorder}`,
+                            }}
                             onClick={() => handleResolveReport(rep.id, 'dismiss', rep.reason)}
                           >
                             Dismiss
@@ -428,57 +699,69 @@ export default function NotificationsPage() {
               )}
             </div>
 
-            <div className="card rounded-4 p-4 border bg-dark text-light">
-              <h5 className="fw-bold mb-3" style={{ color: 'var(--accent-color)' }}>
-                User Account Management
-              </h5>
-              <form onSubmit={handleUserStatusUpdate} className="row g-2">
-                <div className="col-md-4">
-                  <select
-                    className="form-select bg-black text-light border-secondary"
-                    value={selectedUserId}
-                    onChange={(e) => setSelectedUserId(e.target.value)}
-                  >
-                    <option value="">Select user account...</option>
-                    {users.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.username} ({u.email}) - {u.account_status}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="col-md-3">
-                  <select
-                    className="form-select bg-black text-light border-secondary"
-                    value={userActionStatus}
-                    onChange={(e) => setUserActionStatus(e.target.value)}
-                  >
-                    <option value="deactivated">Deactivate</option>
-                    <option value="banned">Ban</option>
-                    <option value="deleted">Delete</option>
-                    <option value="active">Reactivate</option>
-                  </select>
-                </div>
-                <div className="col-md-3">
-                  <input
-                    type="text"
-                    className="form-control bg-black text-light border-secondary"
-                    placeholder="Reason (improper use...)"
-                    value={userActionReason}
-                    onChange={(e) => setUserActionReason(e.target.value)}
-                  />
-                </div>
-                <div className="col-md-2">
-                  <button
-                    type="submit"
-                    className="btn w-100 fw-bold"
-                    style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
-                  >
-                    Apply
-                  </button>
-                </div>
-              </form>
-            </div>
+            {showAccountManagement && (
+              <div
+                className="card rounded-4 p-4"
+                style={{
+                  backgroundColor: palette.cardBg,
+                  borderColor: palette.cardBorder,
+                  color: palette.textPrimary,
+                }}
+              >
+                <h5 className="fw-bold mb-3" style={{ color: 'var(--accent-color)' }}>
+                  User Account Management
+                </h5>
+                <form onSubmit={handleUserStatusUpdate} className="row g-2">
+                  <div className="col-md-4">
+                    <select
+                      className="form-select bip-field"
+                      style={scopedFieldStyle}
+                      value={selectedUserId}
+                      onChange={(e) => setSelectedUserId(e.target.value)}
+                    >
+                      <option value="">Select user account...</option>
+                      {users.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.username} ({u.email}) - {u.account_status}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="col-md-3">
+                    <select
+                      className="form-select bip-field"
+                      style={scopedFieldStyle}
+                      value={userActionStatus}
+                      onChange={(e) => setUserActionStatus(e.target.value)}
+                    >
+                      <option value="deactivated">Deactivate</option>
+                      <option value="banned">Ban</option>
+                      <option value="deleted">Delete</option>
+                      <option value="active">Reactivate</option>
+                    </select>
+                  </div>
+                  <div className="col-md-3">
+                    <input
+                      type="text"
+                      className="form-control bip-field"
+                      style={scopedFieldStyle}
+                      placeholder="Reason (improper use...)"
+                      value={userActionReason}
+                      onChange={(e) => setUserActionReason(e.target.value)}
+                    />
+                  </div>
+                  <div className="col-md-2">
+                    <button
+                      type="submit"
+                      className="btn w-100 fw-bold"
+                      style={{ backgroundColor: 'var(--accent-color)', color: '#111111' }}
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
           </>
         )}
       </div>

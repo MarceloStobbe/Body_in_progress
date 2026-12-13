@@ -1,17 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-
-const PASSWORD_INPUT_STYLE = {
-  backgroundColor: '#000000',
-  color: '#ffffff',
-  borderColor: '#6c757d',
-};
-
-const EYE_BUTTON_STYLE = {
-  backgroundColor: '#000000',
-  borderColor: '#6c757d',
-  color: '#ffffff',
-};
 
 function readCsrfToken() {
   const metaToken = document
@@ -51,7 +39,82 @@ export default function PasswordPage() {
   const [statusMessage, setStatusMessage] = useState('');
   const [statusType, setStatusType] = useState('info');
 
+  const [isDarkMode, setIsDarkMode] = useState(() => {
+    if (typeof document === 'undefined') return true;
+    return (
+      document.documentElement.getAttribute('data-theme') === 'dark' ||
+      document.body.classList.contains('dark-mode') ||
+      document.documentElement.classList.contains('dark')
+    );
+  });
+
+  useEffect(() => {
+    const detectTheme = () => {
+      const rootTheme = document.documentElement.getAttribute('data-theme');
+      const bodyTheme = document.body.getAttribute('data-theme');
+      const hasLightClass =
+        document.body.classList.contains('light-mode') ||
+        document.documentElement.classList.contains('light');
+      const hasDarkClass =
+        document.body.classList.contains('dark-mode') ||
+        document.documentElement.classList.contains('dark');
+
+      if (hasLightClass || rootTheme === 'light' || bodyTheme === 'light') {
+        setIsDarkMode(false);
+        return;
+      }
+      if (hasDarkClass || rootTheme === 'dark' || bodyTheme === 'dark') {
+        setIsDarkMode(true);
+        return;
+      }
+
+      const cardEl = document.querySelector('.theme-card, .card');
+      if (cardEl) {
+        const bg = getComputedStyle(cardEl).backgroundColor;
+        const match = bg.match(/\d+/g);
+        if (match && match.length >= 3) {
+          const avg = (Number(match[0]) + Number(match[1]) + Number(match[2])) / 3;
+          setIsDarkMode(avg < 128);
+          return;
+        }
+      }
+
+      setIsDarkMode(true);
+    };
+
+    detectTheme();
+
+    const observer = new MutationObserver(detectTheme);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class'],
+    });
+
+    return () => observer.disconnect();
+  }, []);
+
   const newPasswordStrength = evaluatePasswordStrength(newPassword);
+
+  const inputStyle = isDarkMode
+    ? {
+        backgroundColor: '#18181b',
+        color: '#ffffff',
+        WebkitTextFillColor: '#ffffff',
+        borderColor: '#6c757d',
+      }
+    : undefined;
+
+  const eyeButtonStyle = isDarkMode
+    ? {
+        backgroundColor: '#18181b',
+        borderColor: '#6c757d',
+        color: '#ffffff',
+      }
+    : undefined;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -126,6 +189,16 @@ export default function PasswordPage() {
 
   return (
     <div className="row justify-content-center align-items-center py-2">
+      <style>{`
+        .bip-password-input-dark::placeholder {
+          color: #cbd5e1 !important;
+          opacity: 0.85;
+        }
+        .bip-password-input-light::placeholder {
+          color: #64748b !important;
+          opacity: 0.9;
+        }
+      `}</style>
       <div className="col-lg-8">
         <div
           className="p-4 p-md-5 rounded-4 shadow-lg"
@@ -159,8 +232,10 @@ export default function PasswordPage() {
                 <div className="input-group">
                   <input
                     type={showCurrentPassword ? 'text' : 'password'}
-                    className="form-control bg-dark text-light border-secondary"
-                    style={PASSWORD_INPUT_STYLE}
+                    className={`form-control border-secondary ${
+                      isDarkMode ? 'bip-password-input-dark' : 'bip-password-input-light'
+                    }`}
+                    style={inputStyle}
                     id="current_password"
                     name="current_password"
                     autoComplete="current-password"
@@ -173,7 +248,7 @@ export default function PasswordPage() {
                   <button
                     type="button"
                     className="btn btn-outline-secondary"
-                    style={EYE_BUTTON_STYLE}
+                    style={eyeButtonStyle}
                     aria-label={showCurrentPassword ? 'Hide password' : 'Show password'}
                     onClick={() => setShowCurrentPassword((prev) => !prev)}
                   >
@@ -189,8 +264,10 @@ export default function PasswordPage() {
                 <div className="input-group">
                   <input
                     type={showNewPassword ? 'text' : 'password'}
-                    className="form-control bg-dark text-light border-secondary"
-                    style={PASSWORD_INPUT_STYLE}
+                    className={`form-control border-secondary ${
+                      isDarkMode ? 'bip-password-input-dark' : 'bip-password-input-light'
+                    }`}
+                    style={inputStyle}
                     id="new_password"
                     name="new_password"
                     autoComplete="new-password"
@@ -204,7 +281,7 @@ export default function PasswordPage() {
                   <button
                     type="button"
                     className="btn btn-outline-secondary"
-                    style={EYE_BUTTON_STYLE}
+                    style={eyeButtonStyle}
                     aria-label={showNewPassword ? 'Hide password' : 'Show password'}
                     onClick={() => setShowNewPassword((prev) => !prev)}
                   >
@@ -224,8 +301,10 @@ export default function PasswordPage() {
                 </label>
                 <input
                   type={showNewPassword ? 'text' : 'password'}
-                  className="form-control bg-dark text-light border-secondary"
-                  style={PASSWORD_INPUT_STYLE}
+                  className={`form-control border-secondary ${
+                    isDarkMode ? 'bip-password-input-dark' : 'bip-password-input-light'
+                  }`}
+                  style={inputStyle}
                   id="confirm_password"
                   name="confirm_password"
                   autoComplete="new-password"

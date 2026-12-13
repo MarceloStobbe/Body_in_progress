@@ -106,6 +106,37 @@ export default function Layout({ children }) {
 
   const audioRef = useRef(null);
 
+  const stopAndCloseRadio = useCallback(() => {
+    localStorage.setItem('bip_header_radio_closed', 'true');
+    localStorage.setItem('bip_header_radio_playing', 'false');
+    setRadioClosed(true);
+    setRadioPlaying(false);
+
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
+    }
+
+    const pageAudio = document.getElementById('workoutRadioAudio');
+    if (pageAudio) {
+      pageAudio.pause();
+      pageAudio.removeAttribute('src');
+      pageAudio.load();
+    }
+
+    window.dispatchEvent(new CustomEvent('bipRadioStateChanged'));
+    window.dispatchEvent(
+      new CustomEvent('bipHeaderRadioCommand', { detail: { action: 'close' } })
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      stopAndCloseRadio();
+    }
+  }, [isAuthenticated, stopAndCloseRadio]);
+
   useEffect(() => {
     if (!isAuthenticated) {
       setUnreadCount(0);
@@ -206,8 +237,9 @@ export default function Layout({ children }) {
     const audioEl = audioRef.current;
     if (!audioEl) return;
 
-    const isOnPlaylistPage = location.pathname === '/playlist';
-    const hasValidStation = Boolean(radioStation && radioStation.stream && !radioClosed);
+    const hasValidStation = Boolean(
+      isAuthenticated && radioStation && radioStation.stream && !radioClosed
+    );
 
     if (!hasValidStation) {
       audioEl.pause();
@@ -220,15 +252,14 @@ export default function Layout({ children }) {
       audioEl.src = radioStation.stream;
     }
 
-    if (radioPlaying && !isOnPlaylistPage) {
-      audioEl.play().catch(() => {
-        localStorage.setItem('bip_header_radio_playing', 'false');
-        setRadioPlaying(false);
-      });
-    } else {
+    if (radioPlaying) {
+      if (audioEl.paused) {
+        audioEl.play().catch(() => {});
+      }
+    } else if (!audioEl.paused) {
       audioEl.pause();
     }
-  }, [radioStation, radioClosed, radioPlaying, location.pathname]);
+  }, [isAuthenticated, radioStation, radioClosed, radioPlaying]);
 
   const handleToggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -247,6 +278,7 @@ export default function Layout({ children }) {
   const handleLogout = (e) => {
     e.preventDefault();
     setUserOpen(false);
+    stopAndCloseRadio();
     applyAccentToDom(DEFAULT_ACCENT);
     logout();
     navigate('/login');
@@ -255,27 +287,17 @@ export default function Layout({ children }) {
   const handleToggleRadio = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const isOnPlaylistPage = location.pathname === '/playlist';
 
     if (radioPlaying) {
       localStorage.setItem('bip_header_radio_playing', 'false');
       setRadioPlaying(false);
       audioRef.current?.pause();
-      if (isOnPlaylistPage) {
-        window.dispatchEvent(
-          new CustomEvent('bipHeaderRadioCommand', { detail: { action: 'pause' } })
-        );
-      }
     } else {
       localStorage.setItem('bip_header_radio_closed', 'false');
       localStorage.setItem('bip_header_radio_playing', 'true');
       setRadioClosed(false);
       setRadioPlaying(true);
-      if (isOnPlaylistPage) {
-        window.dispatchEvent(
-          new CustomEvent('bipHeaderRadioCommand', { detail: { action: 'play' } })
-        );
-      } else if (radioStation?.stream && audioRef.current) {
+      if (radioStation?.stream && audioRef.current) {
         if (audioRef.current.src !== radioStation.stream) {
           audioRef.current.src = radioStation.stream;
         }
@@ -287,18 +309,7 @@ export default function Layout({ children }) {
   const handleCloseRadio = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    localStorage.setItem('bip_header_radio_closed', 'true');
-    localStorage.setItem('bip_header_radio_playing', 'false');
-    setRadioClosed(true);
-    setRadioPlaying(false);
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.removeAttribute('src');
-      audioRef.current.load();
-    }
-    window.dispatchEvent(
-      new CustomEvent('bipHeaderRadioCommand', { detail: { action: 'close' } })
-    );
+    stopAndCloseRadio();
   };
 
   const rawDisplayName =
@@ -324,7 +335,9 @@ export default function Layout({ children }) {
       : `${API_ORIGIN}/static/uploads/profile_photos/${rawPhoto}`
     : null;
 
-  const showRadioBar = Boolean(radioStation && radioStation.stream && !radioClosed);
+  const showRadioBar = Boolean(
+    isAuthenticated && radioStation && radioStation.stream && !radioClosed
+  );
 
   return (
     <div className="d-flex flex-column min-vh-100">
@@ -343,88 +356,94 @@ export default function Layout({ children }) {
               </span>
             </Link>
 
-            <div className="d-flex align-items-center gap-2 gap-sm-3 flex-wrap justify-content-end">
-              {isAuthenticated ? (
-                <>
-                  {showRadioBar && (
-                    <div
-                      id="headerRadioBar"
-                      className="d-flex align-items-center gap-2 px-2 py-1 rounded-pill shadow-sm"
-                      style={{
-                        backgroundColor: 'rgba(212, 175, 55, 0.12)',
-                        border: '1px solid var(--accent-color)',
-                        maxWidth: '260px',
-                      }}
-                    >
-                      <Link
-                        id="headerRadioLink"
-                        to="/playlist"
-                        className="d-flex align-items-center gap-1 text-decoration-none text-truncate small fw-semibold"
-                        style={{ color: 'var(--text-main)', maxWidth: '155px' }}
-                        title="Open Training Playlist"
-                      >
-                        <i className="bi bi-broadcast" style={{ color: 'var(--accent-color)' }}></i>
-                        <span id="headerRadioName" className="text-truncate">
-                          {radioStation.name || 'Radio'}
-                        </span>
-                      </Link>
-                      <button
-                        type="button"
-                        id="headerRadioToggleBtn"
-                        onClick={handleToggleRadio}
-                        className="btn btn-sm p-0 d-flex align-items-center justify-content-center rounded-circle"
-                        style={{
-                          width: '24px',
-                          height: '24px',
-                          backgroundColor: 'var(--accent-color)',
-                          color: '#111',
-                        }}
-                        title="Play / Pause Radio"
-                      >
-                        <i
-                          id="headerRadioToggleIcon"
-                          className={`bi ${radioPlaying ? 'bi-pause-fill' : 'bi-play-fill'}`}
-                          style={{ fontSize: '0.75rem' }}
-                        ></i>
-                      </button>
-                      <button
-                        type="button"
-                        id="headerRadioCloseBtn"
-                        onClick={handleCloseRadio}
-                        className="btn btn-sm p-0 d-flex align-items-center justify-content-center rounded-circle btn-outline-secondary"
-                        style={{
-                          width: '24px',
-                          height: '24px',
-                          borderColor: 'rgba(255,255,255,0.25)',
-                          color: 'var(--text-main)',
-                        }}
-                        title="Stop & Close Radio"
-                      >
-                        <i className="bi bi-x" style={{ fontSize: '0.85rem' }}></i>
-                      </button>
-                    </div>
-                  )}
-
-                  <Link
-                    to="/notifications"
-                    className="btn btn-sm btn-outline-secondary rounded-circle p-0 d-flex align-items-center justify-content-center position-relative text-decoration-none shadow-sm"
+            {isAuthenticated ? (
+              <div
+                className={`d-flex align-items-center justify-content-end gap-2 gap-sm-3 ${
+                  showRadioBar
+                    ? 'flex-column flex-sm-row align-items-end align-items-sm-center'
+                    : 'flex-row flex-wrap'
+                }`}
+              >
+                {showRadioBar && (
+                  <div
+                    id="headerRadioBar"
+                    className="d-flex align-items-center gap-2 px-2 py-1 rounded-pill shadow-sm"
                     style={{
-                      width: '36px',
-                      height: '36px',
-                      borderColor: 'rgba(255, 255, 255, 0.2)',
+                      backgroundColor: 'rgba(212, 175, 55, 0.12)',
+                      border: '1px solid var(--accent-color)',
+                      maxWidth: '260px',
                     }}
-                    title={isAdmin ? 'Admin Board & Inbox' : 'Notifications'}
                   >
-                    <i className="bi bi-bell-fill" style={{ color: 'var(--accent-color)' }}></i>
-                    {unreadCount > 0 && (
+                    <Link
+                      id="headerRadioLink"
+                      to="/playlist"
+                      className="d-flex align-items-center gap-1 text-decoration-none text-truncate small fw-semibold"
+                      style={{ color: 'var(--text-main)', maxWidth: '155px' }}
+                      title="Open Training Playlist"
+                    >
+                      <i className="bi bi-broadcast" style={{ color: 'var(--accent-color)' }}></i>
+                      <span id="headerRadioName" className="text-truncate">
+                        {radioStation.name || 'Radio'}
+                      </span>
+                    </Link>
+                    <button
+                      type="button"
+                      id="headerRadioToggleBtn"
+                      onClick={handleToggleRadio}
+                      className="btn btn-sm p-0 d-flex align-items-center justify-content-center rounded-circle"
+                      style={{
+                        width: '24px',
+                        height: '24px',
+                        backgroundColor: 'var(--accent-color)',
+                        color: '#111',
+                      }}
+                      title="Play / Pause Radio"
+                    >
+                      <i
+                        id="headerRadioToggleIcon"
+                        className={`bi ${radioPlaying ? 'bi-pause-fill' : 'bi-play-fill'}`}
+                        style={{ fontSize: '0.75rem' }}
+                      ></i>
+                    </button>
+                    <button
+                      type="button"
+                      id="headerRadioCloseBtn"
+                      onClick={handleCloseRadio}
+                      className="btn btn-sm p-0 d-flex align-items-center justify-content-center rounded-circle btn-outline-secondary"
+                      style={{
+                        width: '24px',
+                        height: '24px',
+                        borderColor: 'rgba(255,255,255,0.25)',
+                        color: 'var(--text-main)',
+                      }}
+                      title="Stop & Close Radio"
+                    >
+                      <i className="bi bi-x" style={{ fontSize: '0.85rem' }}></i>
+                    </button>
+                  </div>
+                )}
+
+                <div className="d-flex align-items-center gap-2 gap-sm-3 flex-wrap justify-content-end">
+                  {unreadCount > 0 && (
+                    <Link
+                      to="/notifications"
+                      className="btn btn-sm btn-outline-secondary rounded-circle p-0 d-flex align-items-center justify-content-center position-relative text-decoration-none shadow-sm"
+                      style={{
+                        width: '36px',
+                        height: '36px',
+                        borderColor: 'rgba(255, 255, 255, 0.2)',
+                      }}
+                      title={isAdmin ? 'New Admin Notifications' : 'New Notifications'}
+                    >
+                      <i className="bi bi-bell-fill" style={{ color: 'var(--accent-color)' }}></i>
                       <span
                         className="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger"
                         style={{ fontSize: '0.6rem' }}
                       >
                         {unreadCount}
                       </span>
-                    )}
-                  </Link>
+                    </Link>
+                  )}
 
                   <Link
                     to="/bip"
@@ -763,22 +782,22 @@ export default function Layout({ children }) {
                       </li>
                     </ul>
                   </div>
-                </>
-              ) : (
-                <Link
-                  to="/login"
-                  className="btn btn-sm px-3 py-2 rounded-pill fw-bold shadow-sm text-uppercase"
-                  style={{
-                    backgroundColor: 'var(--accent-color)',
-                    color: '#111',
-                    fontSize: '0.85rem',
-                    letterSpacing: '0.5px',
-                  }}
-                >
-                  <i className="bi bi-box-arrow-in-right me-1"></i> Login / Register
-                </Link>
-              )}
-            </div>
+                </div>
+              </div>
+            ) : (
+              <Link
+                to="/login"
+                className="btn btn-sm px-3 py-2 rounded-pill fw-bold shadow-sm text-uppercase"
+                style={{
+                  backgroundColor: 'var(--accent-color)',
+                  color: '#111',
+                  fontSize: '0.85rem',
+                  letterSpacing: '0.5px',
+                }}
+              >
+                <i className="bi bi-box-arrow-in-right me-1"></i> Login / Register
+              </Link>
+            )}
           </div>
         </div>
       </header>

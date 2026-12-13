@@ -19,17 +19,23 @@ function readStoredPlaylists() {
   }
 }
 
+function readInitialHubOptIn() {
+  const savedOptIn = localStorage.getItem('playlist_hub_optin');
+  if (savedOptIn !== null) {
+    return savedOptIn === 'true';
+  }
+  const initialList = readStoredPlaylists();
+  const initialActive = localStorage.getItem('bip_active_playlist_id') || '';
+  return !(initialList.length > 0 && initialActive);
+}
+
 export default function PlaylistPage() {
   const [playlists, setPlaylists] = useState(() => readStoredPlaylists());
   const [activeId, setActiveId] = useState(() => localStorage.getItem('bip_active_playlist_id') || '');
-  const [hubOptIn, setHubOptIn] = useState(() => {
-    const savedOptIn = localStorage.getItem('playlist_hub_optin');
-    const initialList = readStoredPlaylists();
-    const initialActive = localStorage.getItem('bip_active_playlist_id') || '';
-    if (savedOptIn !== null) return savedOptIn === 'true';
-    return !(initialList.length > 0 && initialActive);
-  });
+  const [hubOptIn, setHubOptIn] = useState(() => readInitialHubOptIn());
   const [isConfigOpen, setIsConfigOpen] = useState(() => {
+    const optIn = readInitialHubOptIn();
+    if (!optIn) return true;
     const initialList = readStoredPlaylists();
     const initialActive = localStorage.getItem('bip_active_playlist_id') || '';
     return !(initialList.length > 0 && initialActive);
@@ -49,6 +55,26 @@ export default function PlaylistPage() {
   const audioRef = useRef(null);
   const customModalRef = useRef(null);
 
+  const stopAllAudio = useCallback(() => {
+    localStorage.setItem('bip_header_radio_closed', 'true');
+    localStorage.setItem('bip_header_radio_playing', 'false');
+
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
+    }
+
+    const globalAudio = document.getElementById('bipGlobalRadioAudio');
+    if (globalAudio) {
+      globalAudio.pause();
+      globalAudio.removeAttribute('src');
+      globalAudio.load();
+    }
+
+    window.dispatchEvent(new CustomEvent('bipRadioStateChanged'));
+  }, []);
+
   const openInfoModal = useCallback((title, message) => {
     setRenameTargetId(null);
     setModalTitle(title);
@@ -58,17 +84,20 @@ export default function PlaylistPage() {
     }
   }, []);
 
-  const openRenameModal = useCallback((id) => {
-    const target = playlists.find((p) => p.id === id);
-    if (!target) return;
-    setRenameTargetId(id);
-    setRenameValue(target.name);
-    setModalTitle('Rename Station');
-    setModalMessage('');
-    if (customModalRef.current) {
-      Modal.getOrCreateInstance(customModalRef.current).show();
-    }
-  }, [playlists]);
+  const openRenameModal = useCallback(
+    (id) => {
+      const target = playlists.find((p) => p.id === id);
+      if (!target) return;
+      setRenameTargetId(id);
+      setRenameValue(target.name);
+      setModalTitle('Rename Station');
+      setModalMessage('');
+      if (customModalRef.current) {
+        Modal.getOrCreateInstance(customModalRef.current).show();
+      }
+    },
+    [playlists]
+  );
 
   const confirmRename = () => {
     const trimmed = renameValue.trim();
@@ -106,20 +135,26 @@ export default function PlaylistPage() {
       const action = e && e.detail ? e.detail.action : null;
       const audioEl = audioRef.current;
 
+      if (!hubOptIn) {
+        stopAllAudio();
+        return;
+      }
+
       if (action === 'play') {
+        localStorage.setItem('bip_header_radio_closed', 'false');
+        localStorage.setItem('bip_header_radio_playing', 'true');
         if (audioEl) {
           audioEl.play().catch(() => {});
         }
+        window.dispatchEvent(new CustomEvent('bipRadioStateChanged'));
       } else if (action === 'pause') {
+        localStorage.setItem('bip_header_radio_playing', 'false');
         if (audioEl) {
           audioEl.pause();
         }
+        window.dispatchEvent(new CustomEvent('bipRadioStateChanged'));
       } else if (action === 'close') {
-        if (audioEl) {
-          audioEl.pause();
-          audioEl.removeAttribute('src');
-          audioEl.load();
-        }
+        stopAllAudio();
         const currentActive = localStorage.getItem('bip_active_playlist_id');
         if (currentActive) {
           setActiveId(currentActive);
@@ -129,19 +164,31 @@ export default function PlaylistPage() {
 
     window.addEventListener('bipHeaderRadioCommand', handleHeaderCommand);
     return () => window.removeEventListener('bipHeaderRadioCommand', handleHeaderCommand);
-  }, []);
+  }, [hubOptIn, stopAllAudio]);
 
   const activeStation =
     playlists.find((p) => p.id === activeId) || (playlists.length > 0 ? playlists[0] : null);
 
   useEffect(() => {
+    if (!hubOptIn || isConfigOpen || !activeStation) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      return;
+    }
+
     const audioEl = audioRef.current;
-    if (!audioEl || !activeStation || isConfigOpen) return;
+    if (!audioEl) return;
 
     const globalAudio = document.getElementById('bipGlobalRadioAudio');
     const isClosed = localStorage.getItem('bip_header_radio_closed') === 'true';
+    const isPlayingStored = localStorage.getItem('bip_header_radio_playing') === 'true';
 
     const onPlay = () => {
+      if (!localStorage.getItem('playlist_hub_optin') || localStorage.getItem('playlist_hub_optin') === 'false') {
+        audioEl.pause();
+        return;
+      }
       if (globalAudio) {
         globalAudio.pause();
       }
@@ -166,7 +213,7 @@ export default function PlaylistPage() {
     audioEl.addEventListener('play', onPlay);
     audioEl.addEventListener('pause', onPause);
 
-    if (!isClosed) {
+    if (!isClosed && isPlayingStored) {
       audioEl.play().catch(() => {});
     }
 
@@ -174,14 +221,31 @@ export default function PlaylistPage() {
       audioEl.removeEventListener('play', onPlay);
       audioEl.removeEventListener('pause', onPause);
     };
-  }, [activeStation, isConfigOpen]);
+  }, [activeStation, hubOptIn, isConfigOpen]);
 
   const handleToggleHubOptIn = (checked) => {
     setHubOptIn(checked);
     localStorage.setItem('playlist_hub_optin', String(checked));
+
+    if (!checked) {
+      setIsConfigOpen(true);
+      setShowAddForm(false);
+      stopAllAudio();
+    } else {
+      const storedList = readStoredPlaylists();
+      setPlaylists(storedList);
+      const storedActive = localStorage.getItem('bip_active_playlist_id') || '';
+      if (storedActive && storedList.some((p) => p.id === storedActive)) {
+        setActiveId(storedActive);
+      } else if (storedList.length > 0) {
+        setActiveId(storedList[0].id);
+        localStorage.setItem('bip_active_playlist_id', storedList[0].id);
+      }
+    }
   };
 
   const handleSaveNewPlaylist = () => {
+    if (!hubOptIn) return;
     const trimmedName = newName.trim();
     const trimmedUrl = newUrl.trim();
 
@@ -206,8 +270,13 @@ export default function PlaylistPage() {
   };
 
   const handleAddPreset = (name, stream) => {
+    if (!hubOptIn) return;
     if (playlists.some((p) => p.name === name)) return;
-    const newObj = { id: `radio_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name, stream };
+    const newObj = {
+      id: `radio_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      stream,
+    };
     const updated = [...playlists, newObj];
     setPlaylists(updated);
     localStorage.setItem('bip_playlists_list', JSON.stringify(updated));
@@ -230,17 +299,21 @@ export default function PlaylistPage() {
       } else {
         setActiveId('');
         localStorage.removeItem('bip_active_playlist_id');
-        localStorage.removeItem('bip_header_radio_station');
-        localStorage.setItem('bip_header_radio_playing', 'false');
-        window.dispatchEvent(new CustomEvent('bipRadioStateChanged'));
+        stopAllAudio();
         setIsConfigOpen(true);
-        setHubOptIn(true);
-        localStorage.setItem('playlist_hub_optin', 'true');
       }
     }
   };
 
   const handleSaveAndReturnToMain = () => {
+    if (!hubOptIn) {
+      openInfoModal(
+        'Hub Disabled',
+        'Please enable Playlist Setup Hub first to access your workout stations.'
+      );
+      return;
+    }
+
     if (playlists.length > 0) {
       const nextActive = activeId || playlists[0].id;
       setActiveId(nextActive);
@@ -253,12 +326,11 @@ export default function PlaylistPage() {
 
   const handleOpenPlaylistHub = () => {
     setIsConfigOpen(true);
-    setHubOptIn(true);
-    localStorage.setItem('playlist_hub_optin', 'true');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSelectStation = (id) => {
+    if (!hubOptIn) return;
     setActiveId(id);
     localStorage.setItem('bip_active_playlist_id', id);
     localStorage.setItem('bip_header_radio_closed', 'false');
@@ -291,6 +363,7 @@ export default function PlaylistPage() {
   const activeNames = playlists.map((p) => p.name);
   const availablePresets = ALL_PRESETS.filter((ap) => !activeNames.includes(ap.name));
   const isClosed = localStorage.getItem('bip_header_radio_closed') === 'true';
+  const showPlayerView = hubOptIn && !isConfigOpen && Boolean(activeStation);
 
   return (
     <div className="row justify-content-center mb-0 pb-0">
@@ -322,7 +395,7 @@ export default function PlaylistPage() {
           </p>
         </div>
 
-        {isConfigOpen && (
+        {(isConfigOpen || !hubOptIn) && (
           <div
             id="playlistConfigContainer"
             className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-0"
@@ -334,7 +407,9 @@ export default function PlaylistPage() {
                   Playlist Setup Hub
                 </h6>
                 <span className="small theme-text-sub text-light-adapt">
-                  Enable radio stream integration and presets.
+                  {hubOptIn
+                    ? 'Enable radio stream integration and presets.'
+                    : 'Hub is currently disabled. Turn it on to restore your saved stations and player.'}
                 </span>
               </div>
               <div className="form-check form-switch fs-4">
@@ -545,12 +620,12 @@ export default function PlaylistPage() {
           </div>
         )}
 
-        {!isConfigOpen && activeStation && (
+        {showPlayerView && (
           <div
             id="playlistDashboardView"
             className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-0"
           >
-            <div className="d-flex align-items-center justify-content-between mb-3">
+            <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
               <h5 className="fw-bold theme-text-title mb-0 text-light-adapt">
                 <i
                   className="bi bi-play-circle-fill me-2"
@@ -560,14 +635,17 @@ export default function PlaylistPage() {
               </h5>
               <button
                 type="button"
-                className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                className="btn btn-sm btn-outline-secondary px-2 px-sm-3 rounded-pill d-inline-flex align-items-center justify-content-center flex-shrink-0"
                 style={{
                   borderColor: 'rgba(255,255,255,0.2)',
                   color: 'var(--accent-color)',
                 }}
                 onClick={handleOpenPlaylistHub}
+                title="Edit Configuration"
+                aria-label="Edit Configuration"
               >
-                <i className="bi bi-gear-fill me-1"></i> Edit Configuration
+                <i className="bi bi-gear-fill"></i>
+                <span className="d-none d-sm-inline ms-1">Edit Configuration</span>
               </button>
             </div>
 
@@ -669,7 +747,11 @@ export default function PlaylistPage() {
             }}
           >
             <div className="modal-header border-bottom border-secondary">
-              <h5 className="modal-title fw-bold" id="bipModalTitle" style={{ color: 'var(--accent-color)' }}>
+              <h5
+                className="modal-title fw-bold"
+                id="bipModalTitle"
+                style={{ color: 'var(--accent-color)' }}
+              >
                 {modalTitle}
               </h5>
               <button

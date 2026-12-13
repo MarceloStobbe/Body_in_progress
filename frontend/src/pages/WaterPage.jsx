@@ -57,6 +57,133 @@ function readScheduledTimes() {
   }
 }
 
+function AccentOptionPicker({
+  id,
+  options,
+  value,
+  onChange,
+  placeholder = '',
+  isDate = false,
+  compact = false,
+}) {
+  const [open, setOpen] = useState(false);
+  const pickerRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (event) => {
+      if (pickerRef.current && !pickerRef.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  const selectedOption = options.find((opt) => opt.value === value);
+  const displayLabel = selectedOption ? selectedOption.label : value || placeholder;
+
+  const dateChoices = useMemo(() => {
+    if (!isDate) return [];
+    const base = value ? new Date(`${value}T12:00:00`) : new Date();
+    const validBase = Number.isNaN(base.getTime()) ? new Date() : base;
+    return Array.from({ length: 15 }, (_, idx) => {
+      const d = new Date(validBase);
+      d.setDate(validBase.getDate() + (idx - 7));
+      const iso = getLocalIsoDate(d);
+      return { value: iso, label: iso };
+    });
+  }, [isDate, value]);
+
+  const listItems = isDate ? dateChoices : options;
+
+  return (
+    <div ref={pickerRef} className="position-relative flex-grow-1">
+      <button
+        id={id}
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className={`form-select border-secondary custom-select-dropdown text-start d-flex align-items-center justify-content-between w-100 ${
+          compact ? 'form-select-sm' : ''
+        }`}
+        style={{
+          borderColor: open ? 'var(--accent-color)' : undefined,
+          boxShadow: open ? '0 0 0 0.2rem color-mix(in srgb, var(--accent-color) 30%, transparent)' : undefined,
+        }}
+      >
+        <span className="text-truncate">{displayLabel}</span>
+      </button>
+
+      {open && (
+        <div
+          className="position-absolute start-0 end-0 mt-1 rounded-3 border shadow-lg"
+          style={{
+            zIndex: 1060,
+            backgroundColor: 'var(--bg-card, #1e1e1e)',
+            borderColor: 'var(--accent-color)',
+            maxHeight: '190px',
+            overflowY: 'auto',
+          }}
+        >
+          {isDate && (
+            <div className="p-2 border-bottom border-secondary">
+              <input
+                type="date"
+                className="form-control form-control-sm custom-select-dropdown"
+                value={value}
+                onChange={(e) => {
+                  onChange(e.target.value);
+                  setOpen(false);
+                }}
+                style={{
+                  borderColor: 'var(--accent-color)',
+                }}
+              />
+            </div>
+          )}
+
+          {listItems.map((opt) => {
+            const isSelected = opt.value === value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+                className="w-100 text-start border-0 d-flex align-items-center justify-content-between px-3 py-2"
+                style={{
+                  backgroundColor: isSelected
+                    ? 'var(--accent-color)'
+                    : 'transparent',
+                  color: isSelected ? '#111111' : 'var(--text-color, #ffffff)',
+                  fontWeight: isSelected ? 700 : 400,
+                  fontSize: compact ? '0.85rem' : '0.92rem',
+                }}
+                onMouseEnter={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor =
+                      'color-mix(in srgb, var(--accent-color) 22%, transparent)';
+                    e.currentTarget.style.color = 'var(--accent-color)';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  if (!isSelected) {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                    e.currentTarget.style.color = 'var(--text-color, #ffffff)';
+                  }
+                }}
+              >
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function WaterPage() {
   const [isConfigured, setIsConfigured] = useState(
     () => localStorage.getItem('water_configured') === 'true'
@@ -101,6 +228,19 @@ export default function WaterPage() {
 
   const customModalRef = useRef(null);
   const trendSvgRef = useRef(null);
+
+  const timePickerOptions = useMemo(
+    () => TIME_OPTIONS_AM_PM.map((t) => ({ value: t, label: t })),
+    []
+  );
+
+  const checkinPickerOptions = useMemo(
+    () => [
+      { value: '', label: 'Select closing time...' },
+      ...TIME_OPTIONS_AM_PM.map((t) => ({ value: t, label: t })),
+    ],
+    []
+  );
 
   const openAlertModal = useCallback((title, message) => {
     setModalMode('alert');
@@ -594,18 +734,12 @@ export default function WaterPage() {
                   <span className="small theme-text-sub d-block mb-1">
                     Select your desired water intake volume for the day.
                   </span>
-                  <select
+                  <AccentOptionPicker
                     id="dailyWaterTargetSelect"
-                    className="form-select border-secondary custom-select-dropdown"
+                    options={VOLUME_OPTIONS}
                     value={targetGoal}
-                    onChange={(e) => setTargetGoal(e.target.value)}
-                  >
-                    {VOLUME_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setTargetGoal}
+                  />
                 </div>
 
                 <div className="mb-4">
@@ -639,18 +773,12 @@ export default function WaterPage() {
                   </div>
 
                   <div className="d-flex align-items-center gap-2" style={{ maxWidth: '300px' }}>
-                    <select
+                    <AccentOptionPicker
                       id="timeSelectAMPM"
-                      className="form-select border-secondary px-3 custom-select-dropdown w-100"
+                      options={timePickerOptions}
                       value={selectedTimeToAdd}
-                      onChange={(e) => setSelectedTimeToAdd(e.target.value)}
-                    >
-                      {TIME_OPTIONS_AM_PM.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setSelectedTimeToAdd}
+                    />
                     <button
                       className="btn btn-outline-secondary px-3 py-1 align-self-start d-flex align-items-center justify-content-center flex-shrink-0"
                       type="button"
@@ -674,19 +802,13 @@ export default function WaterPage() {
                   <span className="small theme-text-sub d-block mb-1">
                     Set the final time of the day to log your total water intake (Optional).
                   </span>
-                  <select
+                  <AccentOptionPicker
                     id="dailyCheckSelect"
-                    className="form-select border-secondary custom-select-dropdown"
+                    options={checkinPickerOptions}
                     value={checkinTime}
-                    onChange={(e) => setCheckinTime(e.target.value)}
-                  >
-                    <option value="">Select closing time...</option>
-                    {TIME_OPTIONS_AM_PM.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setCheckinTime}
+                    placeholder="Select closing time..."
+                  />
                 </div>
 
                 <div className="text-center mt-4">
@@ -709,43 +831,40 @@ export default function WaterPage() {
             id="hydrationIntakeContainer"
             className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-3"
           >
-            <div className="d-flex align-items-center justify-content-between mb-3">
+            <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
               <h5 className="fw-bold theme-text-title mb-0">
                 <i className="bi bi-plus-circle me-2" style={{ color: 'var(--accent-color)' }}></i>
                 Log Daily Water Intake
               </h5>
               <button
                 type="button"
-                className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                className="btn btn-sm btn-outline-secondary px-2 px-sm-3 rounded-pill d-inline-flex align-items-center justify-content-center flex-shrink-0"
                 style={{
                   borderColor: 'rgba(255,255,255,0.2)',
                   color: 'var(--accent-color)',
                 }}
                 onClick={handleOpenConfigurationHub}
+                title="Edit Configuration"
+                aria-label="Edit Configuration"
               >
-                <i className="bi bi-gear-fill me-1"></i> Edit Configuration
+                <i className="bi bi-gear-fill"></i>
+                <span className="d-none d-sm-inline ms-1">Edit Configuration</span>
               </button>
             </div>
             <div className="row g-2 align-items-center justify-content-center">
               <div className="col-md-8">
                 <label className="small fw-bold theme-text-title mb-1">Daily water amount</label>
-                <div className="input-group">
-                  <select
+                <div className="d-flex align-items-center gap-2">
+                  <AccentOptionPicker
                     id="waterLogInput"
-                    className="form-select border-secondary custom-select-dropdown"
+                    options={VOLUME_OPTIONS}
                     value={waterLogSelection}
-                    onChange={(e) => setWaterLogSelection(e.target.value)}
-                  >
-                    {VOLUME_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setWaterLogSelection}
+                  />
                   <button
-                    className="btn fw-bold px-4"
+                    className="btn fw-bold px-4 flex-shrink-0"
                     type="button"
-                    style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                    style={{ backgroundColor: 'var(--accent-color)', color: '#111', height: '38px' }}
                     onClick={handleLogWaterIntake}
                   >
                     Save
@@ -762,7 +881,7 @@ export default function WaterPage() {
               id="hydrationDashboardView"
               className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-3"
             >
-              <div className="d-flex align-items-center justify-content-between mb-3">
+              <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
                 <h5 className="fw-bold theme-text-title mb-0">
                   <i
                     className="bi bi-graph-up-arrow me-2"
@@ -772,14 +891,17 @@ export default function WaterPage() {
                 </h5>
                 <button
                   type="button"
-                  className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
+                  className="btn btn-sm btn-outline-secondary px-2 px-sm-3 rounded-pill d-inline-flex align-items-center justify-content-center flex-shrink-0"
                   style={{
                     borderColor: 'rgba(255,255,255,0.2)',
                     color: 'var(--accent-color)',
                   }}
                   onClick={handleOpenConfigurationHub}
+                  title="Edit Configuration"
+                  aria-label="Edit Configuration"
                 >
-                  <i className="bi bi-gear-fill me-1"></i> Edit Configuration
+                  <i className="bi bi-gear-fill"></i>
+                  <span className="d-none d-sm-inline ms-1">Edit Configuration</span>
                 </button>
               </div>
 
@@ -810,25 +932,20 @@ export default function WaterPage() {
                 {editingConsumed && (
                   <div
                     id="editConsumedContainer"
-                    className="input-group input-group-sm mb-3"
+                    className="d-flex align-items-center gap-2 mb-3"
                     style={{ maxWidth: '280px' }}
                   >
-                    <select
+                    <AccentOptionPicker
                       id="editConsumedInput"
-                      className="form-select form-select-sm border-secondary custom-select-dropdown"
+                      options={VOLUME_OPTIONS}
                       value={editConsumedSelection}
-                      onChange={(e) => setEditConsumedSelection(e.target.value)}
-                    >
-                      {VOLUME_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setEditConsumedSelection}
+                      compact
+                    />
                     <button
-                      className="btn btn-sm fw-bold px-3"
+                      className="btn btn-sm fw-bold px-3 flex-shrink-0"
                       type="button"
-                      style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                      style={{ backgroundColor: 'var(--accent-color)', color: '#111', height: '31px' }}
                       onClick={handleSaveEditedConsumed}
                     >
                       Save
@@ -1066,28 +1183,24 @@ export default function WaterPage() {
                       <div className="row g-3 mb-3">
                         <div className="col-md-6">
                           <label className="small theme-text-sub mb-1">Date</label>
-                          <input
-                            type="date"
+                          <AccentOptionPicker
                             id="addPastWaterDate"
-                            className="form-control form-control-sm custom-select-dropdown"
+                            options={[]}
                             value={pastDate}
-                            onChange={(e) => setPastDate(e.target.value)}
+                            onChange={setPastDate}
+                            isDate
+                            compact
                           />
                         </div>
                         <div className="col-md-6">
                           <label className="small theme-text-sub mb-1">Water Volume</label>
-                          <select
+                          <AccentOptionPicker
                             id="addPastWaterVolume"
-                            className="form-select form-select-sm border-secondary custom-select-dropdown"
+                            options={VOLUME_OPTIONS}
                             value={pastVolumeSelection}
-                            onChange={(e) => setPastVolumeSelection(e.target.value)}
-                          >
-                            {VOLUME_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={setPastVolumeSelection}
+                            compact
+                          />
                         </div>
                       </div>
                       <div className="text-center d-flex justify-content-center gap-2">
@@ -1173,17 +1286,12 @@ export default function WaterPage() {
                                     <label className="small theme-text-sub mb-1">
                                       Water Volume
                                     </label>
-                                    <select
-                                      className="form-select form-select-sm border-secondary custom-select-dropdown"
+                                    <AccentOptionPicker
+                                      options={VOLUME_OPTIONS}
                                       value={inlineVolumeSelection}
-                                      onChange={(e) => setInlineVolumeSelection(e.target.value)}
-                                    >
-                                      {VOLUME_OPTIONS.map((opt) => (
-                                        <option key={opt.value} value={opt.value}>
-                                          {opt.label}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      onChange={setInlineVolumeSelection}
+                                      compact
+                                    />
                                   </div>
                                 </div>
 
@@ -1255,18 +1363,13 @@ export default function WaterPage() {
                     <label className="small fw-bold theme-text-title mb-1">
                       Total Water Consumed
                     </label>
-                    <select
+                    <AccentOptionPicker
                       id="modalCheckWaterVolume"
-                      className="form-select form-select-sm border-secondary custom-select-dropdown"
+                      options={VOLUME_OPTIONS}
                       value={modalCheckVolume}
-                      onChange={(e) => setModalCheckVolume(e.target.value)}
-                    >
-                      {VOLUME_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setModalCheckVolume}
+                      compact
+                    />
                   </div>
                 </>
               )}

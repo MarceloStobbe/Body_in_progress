@@ -361,6 +361,92 @@ const PRESET_ROUTINES_DATA = {
   ],
 };
 
+function BipSelect({
+  id,
+  value,
+  onChange,
+  options,
+  className = '',
+  style,
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapperRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const selectedOpt = options.find((o) => String(o.value) === String(value)) || options[0];
+  const visibleCount = Math.min(options.length, 5);
+  const menuMaxHeight = visibleCount * 36;
+
+  return (
+    <div
+      ref={wrapperRef}
+      className="bip-select-wrap position-relative"
+      style={{ minWidth: 0, ...style }}
+    >
+      <button
+        type="button"
+        id={id}
+        aria-expanded={open}
+        className={`form-select bip-select-trigger w-100 text-start d-flex align-items-center justify-content-between ${className}`}
+        style={{ minWidth: 0 }}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="text-truncate">{selectedOpt ? selectedOpt.label : ''}</span>
+      </button>
+
+      {open && options.length > 0 && (
+        <div
+          role="listbox"
+          className="bip-select-menu position-absolute start-0 end-0 mt-1 rounded-3"
+          style={{
+            zIndex: 1050,
+            maxHeight: `${menuMaxHeight}px`,
+            overflowY: options.length >= 5 ? 'auto' : 'hidden',
+          }}
+        >
+          {options.map((opt) => {
+            const isSelected = String(opt.value) === String(value);
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`bip-select-option w-100 text-start px-3 py-2 small border-0 d-block text-truncate ${
+                  isSelected ? 'is-selected fw-bold' : ''
+                }`}
+                onClick={() => {
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function safeParseJson(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -368,6 +454,15 @@ function safeParseJson(key, fallback) {
   } catch {
     return fallback;
   }
+}
+
+function readActiveTheme() {
+  if (typeof document === 'undefined') return 'dark';
+  return (
+    document.body.getAttribute('data-theme') ||
+    localStorage.getItem('BIP_theme') ||
+    'dark'
+  );
 }
 
 function formatWeightStep250(val) {
@@ -420,19 +515,18 @@ function buildCustomDraftRoutines(count, savedRoutines) {
 }
 
 export default function WorkoutPage() {
+  const [theme, setTheme] = useState(() => readActiveTheme());
+  const isLight = theme === 'light';
+
   const [isConfigured, setIsConfigured] = useState(
     () => localStorage.getItem('workout_configured') === 'true'
   );
-  const [hubOptIn, setHubOptIn] = useState(() => {
-    const configured = localStorage.getItem('workout_configured') === 'true';
-    if (configured) return false;
-    return localStorage.getItem('workout_hub_optin') === 'true';
-  });
-  const [configOpen, setConfigOpen] = useState(() => {
-    const configured = localStorage.getItem('workout_configured') === 'true';
-    if (configured) return false;
-    return localStorage.getItem('workout_hub_optin') === 'true';
-  });
+  const [hubOptIn, setHubOptIn] = useState(
+    () => localStorage.getItem('workout_hub_optin') === 'true'
+  );
+  const [configOpen, setConfigOpen] = useState(
+    () => localStorage.getItem('workout_hub_optin') === 'true'
+  );
 
   const [configMode, setConfigMode] = useState('custom');
   const [routineCount, setRoutineCount] = useState(3);
@@ -447,9 +541,7 @@ export default function WorkoutPage() {
   const [savedRoutines, setSavedRoutines] = useState(() =>
     safeParseJson('bip_custom_routines', [])
   );
-  const [muscleLogs, setMuscleLogs] = useState(() =>
-    safeParseJson('bip_muscle_logs', {})
-  );
+  const [muscleLogs, setMuscleLogs] = useState(() => safeParseJson('bip_muscle_logs', {}));
   const [prs, setPrs] = useState(() => safeParseJson('bip_workout_prs', {}));
   const [exerciseMedia, setExerciseMedia] = useState(() =>
     safeParseJson('bip_exercise_media', {})
@@ -505,6 +597,30 @@ export default function WorkoutPage() {
   const exerciseMediaModalRef = useRef(null);
   const workoutIntervalRef = useRef(null);
   const restIntervalRef = useRef(null);
+
+  useEffect(() => {
+    setTheme(readActiveTheme());
+    const observer = new MutationObserver(() => {
+      setTheme(readActiveTheme());
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    const onStorage = () => {
+      setTheme(readActiveTheme());
+      const configured = localStorage.getItem('workout_configured') === 'true';
+      const optedIn = localStorage.getItem('workout_hub_optin') === 'true';
+      setIsConfigured(configured);
+      setHubOptIn(optedIn);
+      setConfigOpen(optedIn);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -624,6 +740,13 @@ export default function WorkoutPage() {
     setHubOptIn(checked);
     localStorage.setItem('workout_hub_optin', String(checked));
     setConfigOpen(checked);
+    if (!checked) {
+      localStorage.setItem('workout_configured', 'false');
+      setIsConfigured(false);
+      setShowRoutinesList(false);
+      setSessionActive(false);
+      stopWorkoutTimer();
+    }
   };
 
   const handleOpenConfigHub = () => {
@@ -634,6 +757,7 @@ export default function WorkoutPage() {
     setHubOptIn(true);
     setConfigOpen(true);
     localStorage.setItem('workout_hub_optin', 'true');
+    localStorage.setItem('workout_configured', 'false');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -832,14 +956,57 @@ export default function WorkoutPage() {
 
     localStorage.setItem('bip_custom_routines', JSON.stringify(finalRoutines));
     localStorage.setItem('workout_configured', 'true');
-    localStorage.setItem('workout_hub_optin', 'false');
+    localStorage.setItem('workout_hub_optin', 'true');
 
     setSavedRoutines(finalRoutines);
     setIsConfigured(true);
-    setHubOptIn(false);
+    setHubOptIn(true);
     setConfigOpen(false);
     setShowRoutinesList(false);
   };
+
+  const getExerciseWeightStats = useCallback(
+    (muscleGroup, exerciseName) => {
+      let lastRefLabel = null;
+      let lastKgValue = '';
+      let maxKgValue = null;
+
+      const mgLogs = muscleLogs?.[muscleGroup] || [];
+      for (let i = mgLogs.length - 1; i >= 0; i--) {
+        const dayLog = mgLogs[i];
+        const found = (dayLog.exercises || []).find((e) => e.name === exerciseName);
+        if (found && Array.isArray(found.sets) && found.sets.length > 0) {
+          if (!lastRefLabel) {
+            lastKgValue = formatWeightStep250(found.sets[0].kg);
+            lastRefLabel = `${formatWeightStep250(found.sets[0].kg)} kg × ${found.sets[0].reps} reps`;
+          }
+          found.sets.forEach((s) => {
+            const k = parseFloat(s.kg);
+            if (!Number.isNaN(k) && (maxKgValue === null || k > maxKgValue)) {
+              maxKgValue = k;
+            }
+          });
+        }
+      }
+
+      if (prs?.[exerciseName] && prs[exerciseName].maxKg !== undefined) {
+        const prKg = parseFloat(prs[exerciseName].maxKg);
+        if (!Number.isNaN(prKg) && (maxKgValue === null || prKg > maxKgValue)) {
+          maxKgValue = prKg;
+        }
+      }
+
+      const maxWeightLabel =
+        maxKgValue !== null ? `${formatWeightStep250(maxKgValue)} kg` : null;
+
+      return {
+        lastRefLabel,
+        lastKgValue,
+        maxWeightLabel,
+      };
+    },
+    [muscleLogs, prs]
+  );
 
   const handlePerformRoutine = (routineName, selections) => {
     const cloned = JSON.parse(JSON.stringify(selections || []));
@@ -849,17 +1016,8 @@ export default function WorkoutPage() {
     let globalIdx = 0;
     cloned.forEach((sel) => {
       (sel.selectedExercises || []).forEach((ex) => {
-        let lastKg = '';
-        const historyForMg = muscleLogs[sel.muscleGroup] || [];
-        for (let i = historyForMg.length - 1; i >= 0; i--) {
-          const dayLog = historyForMg[i];
-          const foundEx = (dayLog.exercises || []).find((e) => e.name === ex);
-          if (foundEx && Array.isArray(foundEx.sets) && foundEx.sets.length > 0) {
-            lastKg = formatWeightStep250(foundEx.sets[0].kg);
-            break;
-          }
-        }
-        initialSetsMap[globalIdx] = [{ kg: lastKg, reps: '' }];
+        const stats = getExerciseWeightStats(sel.muscleGroup, ex);
+        initialSetsMap[globalIdx] = [{ kg: stats.lastKgValue, reps: '' }];
         initialSavedMap[globalIdx] = false;
         globalIdx++;
       });
@@ -1289,13 +1447,103 @@ export default function WorkoutPage() {
     return cards;
   }, [muscleLogs, chartSelectedEx, prs, viewportWidth]);
 
+  const isWorkoutEnabled = isConfigured && hubOptIn;
   let flatActiveExerciseCounter = 0;
-  const hideOverviewSections = sessionActive || showRoutinesList;
+  const hideOverviewSections = !isWorkoutEnabled || sessionActive || showRoutinesList;
+
+  const fieldBg = isLight ? '#ffffff' : '#09090b';
+  const fieldFg = isLight ? '#111827' : '#ffffff';
+  const fieldBorder = isLight ? '#94a3b8' : '#71717a';
+  const addonBg = isLight ? '#f1f5f9' : '#18181b';
 
   return (
     <div className="row justify-content-center mb-0 pb-0">
+      <style>{`
+        .workout-page-root .form-control,
+        .workout-page-root .form-select,
+        .workout-page-root input.form-control,
+        .workout-page-root select.form-select,
+        .workout-page-root .bip-select-trigger {
+          background-color: ${fieldBg} !important;
+          color: ${fieldFg} !important;
+          -webkit-text-fill-color: ${fieldFg} !important;
+          border-color: ${fieldBorder} !important;
+        }
+        .workout-page-root .bip-select-trigger:focus,
+        .workout-page-root .bip-select-trigger[aria-expanded="true"] {
+          border-color: var(--accent-color) !important;
+          box-shadow: 0 0 0 0.15rem color-mix(in srgb, var(--accent-color) 28%, transparent) !important;
+          outline: none !important;
+        }
+        .workout-page-root .bip-select-menu {
+          background-color: ${fieldBg} !important;
+          border: 1px solid var(--accent-color) !important;
+          box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+          scrollbar-color: var(--accent-color) transparent;
+          scrollbar-width: thin;
+        }
+        .workout-page-root .bip-select-menu::-webkit-scrollbar {
+          width: 6px;
+        }
+        .workout-page-root .bip-select-menu::-webkit-scrollbar-thumb {
+          background: var(--accent-color);
+          border-radius: 999px;
+        }
+        .workout-page-root .bip-select-option {
+          background-color: transparent;
+          color: ${fieldFg};
+          line-height: 1.25;
+        }
+        .workout-page-root .bip-select-option:hover,
+        .workout-page-root .bip-select-option:focus-visible {
+          background-color: var(--accent-color) !important;
+          color: #111111 !important;
+          outline: none;
+        }
+        .workout-page-root .bip-select-option.is-selected {
+          background-color: var(--accent-color) !important;
+          color: #111111 !important;
+        }
+        .workout-page-root .form-control::placeholder {
+          color: ${isLight ? '#64748b' : '#cbd5e1'} !important;
+          -webkit-text-fill-color: ${isLight ? '#64748b' : '#cbd5e1'} !important;
+          opacity: 1 !important;
+        }
+        .workout-page-root .input-group-text {
+          background-color: ${addonBg} !important;
+          color: ${fieldFg} !important;
+          border-color: ${fieldBorder} !important;
+        }
+        .workout-page-root select option {
+          background-color: ${fieldBg};
+          color: ${fieldFg};
+        }
+        .workout-page-root .bip-five-scroll {
+          max-height: 195px !important;
+          overflow-y: auto !important;
+          scrollbar-color: var(--accent-color) transparent;
+          scrollbar-width: thin;
+        }
+        .workout-page-root .bip-five-scroll::-webkit-scrollbar {
+          width: 6px;
+        }
+        .workout-page-root .bip-five-scroll::-webkit-scrollbar-thumb {
+          background: var(--accent-color);
+          border-radius: 999px;
+        }
+        @media (max-width: 575.98px) {
+          .workout-page-root .bip-edit-config-label {
+            display: none !important;
+          }
+          .workout-page-root .bip-edit-config-btn {
+            padding-left: 0.7rem !important;
+            padding-right: 0.7rem !important;
+          }
+        }
+      `}</style>
+
       <div
-        className="col-lg-8 col-md-10 px-3"
+        className="col-lg-8 col-md-10 px-3 workout-page-root"
         style={{ width: '100%', maxWidth: '800px', margin: '0 auto' }}
       >
         <div className="text-center mb-4">
@@ -1304,7 +1552,7 @@ export default function WorkoutPage() {
             style={{
               width: '70px',
               height: '70px',
-              backgroundColor: 'rgba(212, 175, 55, 0.15)',
+              backgroundColor: 'color-mix(in srgb, var(--accent-color) 16%, transparent)',
               border: '1.5px solid var(--accent-color)',
             }}
           >
@@ -1315,7 +1563,7 @@ export default function WorkoutPage() {
             Build custom routines, manage body splits, and track progressive overload.
           </p>
 
-          {isConfigured && !sessionActive && (
+          {isWorkoutEnabled && !sessionActive && (
             <div
               id="topActionButtonsWrapper"
               className="d-flex justify-content-center align-items-center gap-3 mt-3 flex-wrap"
@@ -1330,16 +1578,19 @@ export default function WorkoutPage() {
               </button>
               <button
                 type="button"
-                className="btn px-4 py-2 fw-bold rounded-pill shadow btn-secondary"
+                className="btn px-4 py-2 fw-bold rounded-pill shadow btn-secondary bip-edit-config-btn"
                 onClick={handleOpenConfigHub}
+                title="Edit Configuration"
+                aria-label="Edit Configuration"
               >
-                <i className="bi bi-gear-fill me-1"></i> Edit Configuration
+                <i className="bi bi-gear-fill"></i>
+                <span className="bip-edit-config-label ms-1">Edit Configuration</span>
               </button>
             </div>
           )}
         </div>
 
-        {!isConfigured && (
+        {!isWorkoutEnabled && (
           <div
             id="workoutConfigContainer"
             className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-0"
@@ -1413,18 +1664,16 @@ export default function WorkoutPage() {
                       <span className="small theme-text-sub d-block mb-1">
                         Select how many custom workout routines to build.
                       </span>
-                      <select
+                      <BipSelect
                         id="routineCountSelect"
-                        className="form-select border-secondary custom-select-dropdown"
+                        className="border-secondary custom-select-dropdown"
                         value={routineCount}
-                        onChange={(e) => handleRoutineCountChange(e.target.value)}
-                      >
-                        {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                          <option key={n} value={n}>
-                            {n} {n === 1 ? 'Routine' : 'Routines'}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={handleRoutineCountChange}
+                        options={[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
+                          value: n,
+                          label: `${n} ${n === 1 ? 'Routine' : 'Routines'}`,
+                        }))}
+                      />
                     </div>
 
                     <div
@@ -1465,23 +1714,22 @@ export default function WorkoutPage() {
                                   key={area.uid}
                                   className="p-3 rounded-3 border border-secondary theme-card body-area-block"
                                 >
-                                  <div className="d-flex justify-content-between align-items-center mb-2">
-                                    <select
-                                      className="form-select form-select-sm w-75 theme-card theme-text-title custom-select-dropdown"
+                                  <div className="d-flex justify-content-between align-items-center mb-2 gap-2">
+                                    <BipSelect
+                                      className="form-select-sm flex-grow-1 theme-card theme-text-title custom-select-dropdown"
+                                      style={{ flex: '1 1 auto', minWidth: '160px' }}
                                       value={area.muscleGroup}
-                                      onChange={(e) =>
-                                        handleAreaMuscleChange(rIdx, area.uid, e.target.value)
+                                      onChange={(val) =>
+                                        handleAreaMuscleChange(rIdx, area.uid, val)
                                       }
-                                    >
-                                      {MUSCLE_GROUPS.map((mg) => (
-                                        <option key={mg} value={mg}>
-                                          {mg}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      options={MUSCLE_GROUPS.map((mg) => ({
+                                        value: mg,
+                                        label: mg,
+                                      }))}
+                                    />
                                     <button
                                       type="button"
-                                      className="btn btn-sm btn-outline-danger py-0 px-2"
+                                      className="btn btn-sm btn-outline-danger py-0 px-2 flex-shrink-0"
                                       style={{ fontSize: '0.75rem' }}
                                       onClick={() => handleRemoveBodyArea(rIdx, area.uid)}
                                     >
@@ -1489,10 +1737,7 @@ export default function WorkoutPage() {
                                     </button>
                                   </div>
 
-                                  <div
-                                    className="mb-2"
-                                    style={{ maxHeight: '180px', overflowY: 'auto' }}
-                                  >
+                                  <div className="mb-2 bip-five-scroll">
                                     {exercises.map((ex, eIdx) => {
                                       const chkId = `chk_${area.uid}_${eIdx}`;
                                       return (
@@ -1524,7 +1769,8 @@ export default function WorkoutPage() {
                                               title="View Photo"
                                               style={{
                                                 fontSize: '0.75rem',
-                                                backgroundColor: 'rgba(212, 175, 55, 0.2)',
+                                                backgroundColor:
+                                                  'color-mix(in srgb, var(--accent-color) 20%, transparent)',
                                                 border: '1px solid var(--accent-color)',
                                                 color: 'var(--accent-color)',
                                               }}
@@ -1541,8 +1787,8 @@ export default function WorkoutPage() {
                                   <div className="text-end">
                                     <button
                                       type="button"
-                                      className="btn btn-sm btn-link text-decoration-none text-warning p-0"
-                                      style={{ fontSize: '0.8rem' }}
+                                      className="btn btn-sm btn-link text-decoration-none p-0"
+                                      style={{ fontSize: '0.8rem', color: 'var(--accent-color)' }}
                                       onClick={() =>
                                         handleOpenCustomExerciseModal(
                                           rIdx,
@@ -1583,16 +1829,26 @@ export default function WorkoutPage() {
                       <span className="small theme-text-sub d-block mb-1">
                         Choose your experience level and execution style.
                       </span>
-                      <select
+                      <BipSelect
                         id="presetLevelSelect"
-                        className="form-select border-secondary custom-select-dropdown"
+                        className="border-secondary custom-select-dropdown"
                         value={presetLevel}
-                        onChange={(e) => setPresetLevel(e.target.value)}
-                      >
-                        <option value="beginner">Beginner (Foundational Split - 3 Days)</option>
-                        <option value="intermediate">Intermediate (Balanced Split - 4 Days)</option>
-                        <option value="advanced">Advanced (High-Performance Split - 5 Days)</option>
-                      </select>
+                        onChange={(val) => setPresetLevel(val)}
+                        options={[
+                          {
+                            value: 'beginner',
+                            label: 'Beginner (Foundational Split - 3 Days)',
+                          },
+                          {
+                            value: 'intermediate',
+                            label: 'Intermediate (Balanced Split - 4 Days)',
+                          },
+                          {
+                            value: 'advanced',
+                            label: 'Advanced (High-Performance Split - 5 Days)',
+                          },
+                        ]}
+                      />
                     </div>
 
                     <div
@@ -1642,7 +1898,7 @@ export default function WorkoutPage() {
           </div>
         )}
 
-        {sessionActive && (
+        {isWorkoutEnabled && sessionActive && (
           <div
             id="workoutTimersBar"
             className="card rounded-4 shadow-lg border-secondary theme-card p-3 mb-3"
@@ -1676,23 +1932,24 @@ export default function WorkoutPage() {
                   <span className="text-uppercase small theme-text-sub">
                     <i className="bi bi-hourglass-split me-1 text-info"></i> Rest Timer
                   </span>
-                  <select
+                  <BipSelect
                     id="restTargetSelect"
-                    className="form-select form-select-sm w-auto py-1 ps-2 pe-5 custom-select-dropdown"
+                    className="form-select-sm w-auto py-1 ps-2 pe-4 custom-select-dropdown"
                     style={{ fontSize: '0.75rem', minWidth: '95px' }}
                     value={restTargetSeconds}
-                    onChange={(e) => {
-                      const target = parseInt(e.target.value, 10);
+                    onChange={(val) => {
+                      const target = parseInt(val, 10);
                       setRestTargetSeconds(target);
                       setRestSeconds(target);
                     }}
-                  >
-                    <option value={30}>30s</option>
-                    <option value={60}>1m 00s</option>
-                    <option value={90}>1m 30s</option>
-                    <option value={120}>2m 00s</option>
-                    <option value={180}>3m 00s</option>
-                  </select>
+                    options={[
+                      { value: 30, label: '30s' },
+                      { value: 60, label: '1m 00s' },
+                      { value: 90, label: '1m 30s' },
+                      { value: 120, label: '2m 00s' },
+                      { value: 180, label: '3m 00s' },
+                    ]}
+                  />
                 </div>
                 <div className="d-flex align-items-center justify-content-center gap-2">
                   <span
@@ -1753,7 +2010,7 @@ export default function WorkoutPage() {
           </div>
         )}
 
-        {isConfigured && showRoutinesList && !sessionActive && (
+        {isWorkoutEnabled && showRoutinesList && !sessionActive && (
           <div
             id="workoutDashboardView"
             className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-0"
@@ -1768,10 +2025,12 @@ export default function WorkoutPage() {
               </h5>
               <button
                 type="button"
-                className="btn btn-sm btn-secondary px-3 rounded-pill"
+                className="btn btn-sm btn-secondary px-3 rounded-pill bip-edit-config-btn"
                 onClick={handleOpenConfigHub}
+                title="Edit Configuration"
               >
-                <i className="bi bi-gear-fill me-1"></i> Edit Configuration
+                <i className="bi bi-gear-fill"></i>
+                <span className="bip-edit-config-label ms-1">Edit Configuration</span>
               </button>
             </div>
 
@@ -1796,7 +2055,10 @@ export default function WorkoutPage() {
                         >
                           {isFirst && (
                             <>
-                              <span className="badge bg-warning text-dark mb-2">
+                              <span
+                                className="badge mb-2"
+                                style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
+                              >
                                 Up Next Today
                               </span>
                               <br />
@@ -1852,7 +2114,7 @@ export default function WorkoutPage() {
           </div>
         )}
 
-        {sessionActive && (
+        {isWorkoutEnabled && sessionActive && (
           <div
             id="activeExecutionPanel"
             className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-0"
@@ -1885,18 +2147,10 @@ export default function WorkoutPage() {
                       const currentGlobalIdx = flatActiveExerciseCounter++;
                       const isSaved = Boolean(savedExerciseKeys[currentGlobalIdx]);
                       const rows = sessionSetsState[currentGlobalIdx] || [{ kg: '', reps: '' }];
-
-                      let lastRefLabel = null;
-                      const mgLogs = muscleLogs[sel.muscleGroup] || [];
-                      for (let i = mgLogs.length - 1; i >= 0; i--) {
-                        const found = (mgLogs[i].exercises || []).find((e) => e.name === ex);
-                        if (found && Array.isArray(found.sets) && found.sets.length > 0) {
-                          lastRefLabel = `${formatWeightStep250(found.sets[0].kg)} kg × ${
-                            found.sets[0].reps
-                          } reps`;
-                          break;
-                        }
-                      }
+                      const { lastRefLabel, maxWeightLabel } = getExerciseWeightStats(
+                        sel.muscleGroup,
+                        ex
+                      );
 
                       return (
                         <div
@@ -1914,7 +2168,8 @@ export default function WorkoutPage() {
                                   title="View Photo"
                                   style={{
                                     fontSize: '0.75rem',
-                                    backgroundColor: 'rgba(212, 175, 55, 0.2)',
+                                    backgroundColor:
+                                      'color-mix(in srgb, var(--accent-color) 20%, transparent)',
                                     border: '1px solid var(--accent-color)',
                                     color: 'var(--accent-color)',
                                   }}
@@ -1939,13 +2194,25 @@ export default function WorkoutPage() {
                             </div>
                           </div>
 
-                          {lastRefLabel && (
+                          {(lastRefLabel || maxWeightLabel) && (
                             <div
-                              className="small theme-text-sub mb-2"
+                              className="small theme-text-sub mb-2 d-flex flex-wrap gap-3"
                               style={{ fontSize: '0.75rem' }}
                             >
-                              <i className="bi bi-clock-history me-1 text-warning"></i>Last session
-                              reference: <strong>{lastRefLabel}</strong>
+                              <span>
+                                <i
+                                  className="bi bi-clock-history me-1"
+                                  style={{ color: 'var(--accent-color)' }}
+                                ></i>
+                                Last weight: <strong>{lastRefLabel || '--'}</strong>
+                              </span>
+                              <span>
+                                <i
+                                  className="bi bi-trophy-fill me-1"
+                                  style={{ color: 'var(--accent-color)' }}
+                                ></i>
+                                Max weight: <strong>{maxWeightLabel || '--'}</strong>
+                              </span>
                             </div>
                           )}
 
@@ -1962,7 +2229,7 @@ export default function WorkoutPage() {
                                       step="0.25"
                                       min="0"
                                       disabled={isSaved}
-                                      className="form-control form-control-sm theme-card theme-text-title"
+                                      className="form-control form-control-sm"
                                       value={row.kg}
                                       onChange={(e) =>
                                         handleSetFieldChange(
@@ -1974,7 +2241,7 @@ export default function WorkoutPage() {
                                       }
                                       onBlur={() => handleSetKgBlur(currentGlobalIdx, rIdx)}
                                     />
-                                    <span className="input-group-text theme-card theme-text-title border-secondary small px-2">
+                                    <span className="input-group-text border-secondary small px-2">
                                       kg
                                     </span>
                                   </div>
@@ -1986,7 +2253,7 @@ export default function WorkoutPage() {
                                       step="1"
                                       min="0"
                                       disabled={isSaved}
-                                      className="form-control form-control-sm theme-card theme-text-title"
+                                      className="form-control form-control-sm"
                                       value={row.reps}
                                       onChange={(e) =>
                                         handleSetFieldChange(
@@ -1997,7 +2264,7 @@ export default function WorkoutPage() {
                                         )
                                       }
                                     />
-                                    <span className="input-group-text theme-card theme-text-title border-secondary small px-2">
+                                    <span className="input-group-text border-secondary small px-2">
                                       reps
                                     </span>
                                   </div>
@@ -2009,8 +2276,8 @@ export default function WorkoutPage() {
                           <div className="d-flex justify-content-between align-items-center">
                             <button
                               type="button"
-                              className="btn btn-sm btn-link text-decoration-none text-warning p-0"
-                              style={{ fontSize: '0.8rem' }}
+                              className="btn btn-sm btn-link text-decoration-none p-0"
+                              style={{ fontSize: '0.8rem', color: 'var(--accent-color)' }}
                               onClick={() => handleAddSetRow(currentGlobalIdx)}
                             >
                               <i className="bi bi-plus-circle me-1"></i> Add Set
@@ -2057,35 +2324,25 @@ export default function WorkoutPage() {
               </h6>
               <div className="row g-2 justify-content-center align-items-center">
                 <div className="col-md-4">
-                  <select
+                  <BipSelect
                     id="liveAddMuscleSelect"
-                    className="form-select form-select-sm border-secondary custom-select-dropdown"
+                    className="form-select-sm border-secondary custom-select-dropdown"
                     value={liveMuscle}
-                    onChange={(e) => setLiveMuscle(e.target.value)}
-                  >
-                    {MUSCLE_GROUPS.map((mg) => (
-                      <option key={mg} value={mg}>
-                        {mg}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setLiveMuscle(val)}
+                    options={MUSCLE_GROUPS.map((mg) => ({ value: mg, label: mg }))}
+                  />
                 </div>
                 <div className="col-md-5">
-                  <select
+                  <BipSelect
                     id="liveAddExerciseSelect"
-                    className="form-select form-select-sm border-secondary custom-select-dropdown"
+                    className="form-select-sm border-secondary custom-select-dropdown"
                     value={liveExercise}
-                    onChange={(e) => setLiveExercise(e.target.value)}
-                  >
-                    {[
+                    onChange={(val) => setLiveExercise(val)}
+                    options={[
                       ...(EXERCISE_CATALOG[liveMuscle] || []),
                       ...(customAddedExercises[liveMuscle] || []),
-                    ].map((ex) => (
-                      <option key={ex} value={ex}>
-                        {ex}
-                      </option>
-                    ))}
-                  </select>
+                    ].map((ex) => ({ value: ex, label: ex }))}
+                  />
                 </div>
                 <div className="col-md-3">
                   <button
@@ -2102,7 +2359,7 @@ export default function WorkoutPage() {
           </div>
         )}
 
-        {isConfigured && !hideOverviewSections && chartCardsData.length > 0 && (
+        {!hideOverviewSections && chartCardsData.length > 0 && (
           <div id="workoutChartsSection">
             <div id="dynamicExerciseChartsContainer">
               {chartCardsData.map((card) => (
@@ -2119,22 +2376,20 @@ export default function WorkoutPage() {
                       {card.muscleGroup} Progression
                     </h5>
                     <div style={{ maxWidth: '240px' }}>
-                      <select
-                        className="form-select form-select-sm border-secondary theme-card theme-text-title custom-select-dropdown"
+                      <BipSelect
+                        className="form-select-sm border-secondary custom-select-dropdown"
                         value={card.selectedEx}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           setChartSelectedEx((prev) => ({
                             ...prev,
-                            [card.muscleGroup]: e.target.value,
+                            [card.muscleGroup]: val,
                           }))
                         }
-                      >
-                        {card.availableExercises.map((ex) => (
-                          <option key={ex} value={ex}>
-                            {ex}
-                          </option>
-                        ))}
-                      </select>
+                        options={card.availableExercises.map((ex) => ({
+                          value: ex,
+                          label: ex,
+                        }))}
+                      />
                     </div>
                   </div>
 
@@ -2246,7 +2501,7 @@ export default function WorkoutPage() {
           </div>
         )}
 
-        {isConfigured && !hideOverviewSections && (
+        {!hideOverviewSections && (
           <div
             id="workoutHistoryManagementContainer"
             className="card rounded-4 shadow-lg border-secondary theme-card p-4 mb-0"
@@ -2294,14 +2549,17 @@ export default function WorkoutPage() {
                     id="addPastWorkoutLogFormSection"
                     className="p-3 rounded-3 theme-box-toggle border border-secondary mb-3"
                   >
-                    <label htmlFor="newWorkoutLogDateInput" className="small fw-bold theme-text-title mb-1">
+                    <label
+                      htmlFor="newWorkoutLogDateInput"
+                      className="small fw-bold theme-text-title mb-1"
+                    >
                       Select Log Date
                     </label>
                     <div className="d-flex gap-2 flex-wrap align-items-center">
                       <input
                         type="date"
                         id="newWorkoutLogDateInput"
-                        className="form-control form-control-sm theme-card theme-text-title border-secondary"
+                        className="form-control form-control-sm border-secondary"
                         style={{ maxWidth: '220px' }}
                         value={newLogDate}
                         onChange={(e) => setNewLogDate(e.target.value)}
@@ -2325,7 +2583,10 @@ export default function WorkoutPage() {
                   </div>
                 )}
 
-                <div id="workoutLoggedDatesContainer" className="d-flex flex-column gap-2 mb-3">
+                <div
+                  id="workoutLoggedDatesContainer"
+                  className="d-flex flex-column gap-2 mb-3 bip-five-scroll"
+                >
                   {allLoggedDates.length === 0 ? (
                     <span className="small theme-text-sub">No history logs found.</span>
                   ) : (
@@ -2335,11 +2596,17 @@ export default function WorkoutPage() {
                         <div key={dateStr} className="d-flex flex-column gap-2">
                           <button
                             type="button"
-                            className="btn btn-sm btn-outline-secondary text-start d-flex justify-content-between align-items-center py-2 px-3 rounded-3"
+                            className="btn btn-sm text-start d-flex justify-content-between align-items-center py-2 px-3 rounded-3"
                             style={{
-                              borderColor: 'rgba(255,255,255,0.2)',
-                              color: 'var(--text-color)',
-                              backgroundColor: 'var(--bg-input, rgba(0,0,0,0.2))',
+                              border: `1px solid ${
+                                isEditingThisDate
+                                  ? 'var(--accent-color)'
+                                  : isLight
+                                  ? 'rgba(0,0,0,0.2)'
+                                  : 'rgba(255,255,255,0.2)'
+                              }`,
+                              color: isEditingThisDate ? 'var(--accent-color)' : fieldFg,
+                              backgroundColor: fieldBg,
                             }}
                             onClick={() => handleLoadLogForEditing(dateStr)}
                           >
@@ -2378,7 +2645,7 @@ export default function WorkoutPage() {
 
                               <div
                                 id="editDayExercisesContainer"
-                                className="d-flex flex-column gap-3 mb-3"
+                                className="d-flex flex-column gap-3 mb-3 bip-five-scroll"
                               >
                                 {editDayExercises.length === 0 ? (
                                   <span className="small theme-text-sub">
@@ -2401,7 +2668,8 @@ export default function WorkoutPage() {
                                             title="View Photo"
                                             style={{
                                               fontSize: '0.75rem',
-                                              backgroundColor: 'rgba(212, 175, 55, 0.2)',
+                                              backgroundColor:
+                                                'color-mix(in srgb, var(--accent-color) 20%, transparent)',
                                               border: '1px solid var(--accent-color)',
                                               color: 'var(--accent-color)',
                                             }}
@@ -2437,7 +2705,7 @@ export default function WorkoutPage() {
                                                   type="number"
                                                   step="0.25"
                                                   min="0"
-                                                  className="form-control form-control-sm theme-card theme-text-title"
+                                                  className="form-control form-control-sm"
                                                   value={s.kg}
                                                   onChange={(e) =>
                                                     handleEditSetChange(
@@ -2449,7 +2717,7 @@ export default function WorkoutPage() {
                                                   }
                                                   onBlur={() => handleEditSetKgBlur(exCard.uid, sIdx)}
                                                 />
-                                                <span className="input-group-text theme-card theme-text-title border-secondary small px-2">
+                                                <span className="input-group-text border-secondary small px-2">
                                                   kg
                                                 </span>
                                               </div>
@@ -2460,7 +2728,7 @@ export default function WorkoutPage() {
                                                   type="number"
                                                   step="1"
                                                   min="0"
-                                                  className="form-control form-control-sm theme-card theme-text-title"
+                                                  className="form-control form-control-sm"
                                                   value={s.reps}
                                                   onChange={(e) =>
                                                     handleEditSetChange(
@@ -2471,7 +2739,7 @@ export default function WorkoutPage() {
                                                     )
                                                   }
                                                 />
-                                                <span className="input-group-text theme-card theme-text-title border-secondary small px-2">
+                                                <span className="input-group-text border-secondary small px-2">
                                                   reps
                                                 </span>
                                               </div>
@@ -2483,8 +2751,8 @@ export default function WorkoutPage() {
                                       <div>
                                         <button
                                           type="button"
-                                          className="btn btn-sm btn-link text-decoration-none text-warning p-0"
-                                          style={{ fontSize: '0.8rem' }}
+                                          className="btn btn-sm btn-link text-decoration-none p-0"
+                                          style={{ fontSize: '0.8rem', color: 'var(--accent-color)' }}
                                           onClick={() => handleAddEditSetRow(exCard.uid)}
                                         >
                                           <i className="bi bi-plus-circle me-1"></i> Add Set
@@ -2501,35 +2769,25 @@ export default function WorkoutPage() {
                                 </h6>
                                 <div className="row g-2 align-items-center">
                                   <div className="col-md-4">
-                                    <select
+                                    <BipSelect
                                       id="editDayAddMuscle"
-                                      className="form-select form-select-sm border-secondary custom-select-dropdown"
+                                      className="form-select-sm border-secondary custom-select-dropdown"
                                       value={editAddMuscle}
-                                      onChange={(e) => setEditAddMuscle(e.target.value)}
-                                    >
-                                      {MUSCLE_GROUPS.map((mg) => (
-                                        <option key={mg} value={mg}>
-                                          {mg}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      onChange={(val) => setEditAddMuscle(val)}
+                                      options={MUSCLE_GROUPS.map((mg) => ({ value: mg, label: mg }))}
+                                    />
                                   </div>
                                   <div className="col-md-5">
-                                    <select
+                                    <BipSelect
                                       id="editDayAddExercise"
-                                      className="form-select form-select-sm border-secondary custom-select-dropdown"
+                                      className="form-select-sm border-secondary custom-select-dropdown"
                                       value={editAddExercise}
-                                      onChange={(e) => setEditAddExercise(e.target.value)}
-                                    >
-                                      {[
+                                      onChange={(val) => setEditAddExercise(val)}
+                                      options={[
                                         ...(EXERCISE_CATALOG[editAddMuscle] || []),
                                         ...(customAddedExercises[editAddMuscle] || []),
-                                      ].map((ex) => (
-                                        <option key={ex} value={ex}>
-                                          {ex}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      ].map((ex) => ({ value: ex, label: ex }))}
+                                    />
                                   </div>
                                   <div className="col-md-3">
                                     <button
@@ -2675,7 +2933,10 @@ export default function WorkoutPage() {
                 />
               </div>
               <div className="mb-3">
-                <label htmlFor="customExerciseNameInput" className="small fw-bold theme-text-title mb-1">
+                <label
+                  htmlFor="customExerciseNameInput"
+                  className="small fw-bold theme-text-title mb-1"
+                >
                   Exercise Name
                 </label>
                 <input
@@ -2764,7 +3025,10 @@ export default function WorkoutPage() {
                 </div>
               ) : mediaEditMode ? (
                 <div className="mb-3">
-                  <label htmlFor="mediaUrlInputField" className="small fw-bold theme-text-title mb-1">
+                  <label
+                    htmlFor="mediaUrlInputField"
+                    className="small fw-bold theme-text-title mb-1"
+                  >
                     Add Photo URL or File
                   </label>
                   <input

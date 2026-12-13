@@ -6,7 +6,7 @@ class User(db.Model):
     __tablename__ = "users"
 
     id = db.Column(db.Integer, primary_key=True)
-    username = db.Column(db.String(80), unique=True, nullable=False)
+    username = db.Column(db.String(80), nullable=False)
     bip_username = db.Column(db.String(30), unique=True, nullable=True)
     email = db.Column(db.String(120), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
@@ -29,6 +29,26 @@ class PasswordResetToken(db.Model):
     token = db.Column(db.String(128), unique=True, nullable=False)
     expires_at = db.Column(db.DateTime, nullable=False)
     used = db.Column(db.Boolean, nullable=False, default=False)
+
+
+class UserBlock(db.Model):
+    __tablename__ = "user_blocks"
+    __table_args__ = (
+        db.UniqueConstraint("blocker_id", "blocked_id", name="uq_user_block_pair"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    blocker_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    blocked_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "blocker_id": self.blocker_id,
+            "blocked_id": self.blocked_id,
+            "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+        }
 
 
 class Post(db.Model):
