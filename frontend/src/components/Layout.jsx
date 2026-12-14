@@ -787,12 +787,12 @@ export default function Layout({ children }) {
             ) : (
               <Link
                 to="/login"
-                className="btn btn-sm px-3 py-2 rounded-pill fw-bold shadow-sm text-uppercase"
+                className="btn btn-sm px-3 py-2 rounded-pill fw-bold shadow-sm"
                 style={{
                   backgroundColor: 'var(--accent-color)',
                   color: '#111',
+                  fontFamily: 'inherit',
                   fontSize: '0.85rem',
-                  letterSpacing: '0.5px',
                 }}
               >
                 <i className="bi bi-box-arrow-in-right me-1"></i> Login / Register
