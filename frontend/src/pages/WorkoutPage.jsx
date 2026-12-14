@@ -77,6 +77,15 @@ const EXERCISE_CATALOG = {
     'Single-Arm Cable Kickbacks',
     'Tricep Cable Cord',
   ],
+  Forearms: [
+    'Barbell Wrist Curls',
+    'Dumbbell Wrist Curls',
+    'Reverse Barbell Curls',
+    'Reverse Dumbbell Curls',
+    'Reverse Cable Curls',
+    'Behind-the-Back Barbell Wrist Curls',
+    'Wrist Roller',
+  ],
   Traps: ['Barbell Shrugs', 'Dumbbell Shrugs', 'Smith Machine Shrugs', "Farmer's Walk"],
   'Abs / Core': [
     'Plank',
@@ -99,6 +108,30 @@ const EXERCISE_CATALOG = {
     'HIIT / Sprints',
   ],
 };
+
+const EXERCISE_MEDIA_VARIANTS = {
+  'Barbell Wrist Curls': [
+    { fileName: 'barbell wrist curl start.webp', maxH: '220px' },
+    { fileName: 'barbell wrist curl peak.webp', maxH: '220px' },
+  ],
+  'Dumbbell Wrist Curls': [
+    { fileName: 'dumbbell wrist curl start.webp', maxH: '220px' },
+    { fileName: 'dumbbell wrist curl peak.webp', maxH: '220px' },
+  ],
+};
+
+function getExerciseMediaFiles(exerciseName) {
+  if (!exerciseName) return [];
+  if (EXERCISE_MEDIA_VARIANTS[exerciseName]) {
+    return EXERCISE_MEDIA_VARIANTS[exerciseName];
+  }
+  const base = exerciseName.toLowerCase();
+  return [
+    { fileName: `${base} main.webp`, maxH: '280px' },
+    { fileName: `${base} start.webp`, maxH: '220px' },
+    { fileName: `${base} peak.webp`, maxH: '220px' },
+  ];
+}
 
 const MUSCLE_GROUPS = Object.keys(EXERCISE_CATALOG);
 const DEFAULT_ROUTINE_NAMES = [
@@ -361,14 +394,7 @@ const PRESET_ROUTINES_DATA = {
   ],
 };
 
-function BipSelect({
-  id,
-  value,
-  onChange,
-  options,
-  className = '',
-  style,
-}) {
+function BipSelect({ id, value, onChange, options, className = '', style }) {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef(null);
 
@@ -456,15 +482,6 @@ function safeParseJson(key, fallback) {
   }
 }
 
-function readActiveTheme() {
-  if (typeof document === 'undefined') return 'dark';
-  return (
-    document.body.getAttribute('data-theme') ||
-    localStorage.getItem('BIP_theme') ||
-    'dark'
-  );
-}
-
 function formatWeightStep250(val) {
   if (val === undefined || val === null || val === '') return '';
   const num = parseFloat(val);
@@ -480,11 +497,11 @@ function isCustomExercise(exerciseName) {
   return !MUSCLE_GROUPS.some((mg) => EXERCISE_CATALOG[mg].includes(exerciseName));
 }
 
-function buildCustomDraftRoutines(count, savedRoutines) {
+function buildCustomDraftRoutines(count, customRoutinesList) {
   const drafts = [];
   for (let i = 1; i <= count; i++) {
     const defaultName = DEFAULT_ROUTINE_NAMES[i - 1] || `Workout ${i}`;
-    const foundSaved = savedRoutines.find((r) => r.id === i);
+    const foundSaved = customRoutinesList.find((r, idx) => (r.id || idx + 1) === i);
     const routineName =
       foundSaved && foundSaved.name && !foundSaved.name.toLowerCase().includes('advanced')
         ? foundSaved.name
@@ -514,10 +531,16 @@ function buildCustomDraftRoutines(count, savedRoutines) {
   return drafts;
 }
 
-export default function WorkoutPage() {
-  const [theme, setTheme] = useState(() => readActiveTheme());
-  const isLight = theme === 'light';
+function getInitialCustomRoutines() {
+  const savedCustom = safeParseJson('bip_custom_routines_store', null);
+  if (Array.isArray(savedCustom)) {
+    return savedCustom;
+  }
+  const legacy = safeParseJson('bip_custom_routines', []);
+  return Array.isArray(legacy) ? legacy : [];
+}
 
+export default function WorkoutPage() {
   const [isConfigured, setIsConfigured] = useState(
     () => localStorage.getItem('workout_configured') === 'true'
   );
@@ -529,13 +552,21 @@ export default function WorkoutPage() {
   );
 
   const [configMode, setConfigMode] = useState('custom');
-  const [routineCount, setRoutineCount] = useState(3);
+  const [customRoutinesStore, setCustomRoutinesStore] = useState(() =>
+    getInitialCustomRoutines()
+  );
+  const [routineCount, setRoutineCount] = useState(() => {
+    const initialList = getInitialCustomRoutines();
+    return initialList.length > 0 ? Math.min(8, Math.max(1, initialList.length)) : 3;
+  });
   const [presetLevel, setPresetLevel] = useState('beginner');
   const [customAddedExercises, setCustomAddedExercises] = useState({});
 
   const [draftRoutines, setDraftRoutines] = useState(() => {
-    const saved = safeParseJson('bip_custom_routines', []);
-    return buildCustomDraftRoutines(3, saved);
+    const initialList = getInitialCustomRoutines();
+    const initialCount =
+      initialList.length > 0 ? Math.min(8, Math.max(1, initialList.length)) : 3;
+    return buildCustomDraftRoutines(initialCount, initialList);
   });
 
   const [savedRoutines, setSavedRoutines] = useState(() =>
@@ -599,16 +630,7 @@ export default function WorkoutPage() {
   const restIntervalRef = useRef(null);
 
   useEffect(() => {
-    setTheme(readActiveTheme());
-    const observer = new MutationObserver(() => {
-      setTheme(readActiveTheme());
-    });
-    observer.observe(document.body, {
-      attributes: true,
-      attributeFilter: ['data-theme'],
-    });
     const onStorage = () => {
-      setTheme(readActiveTheme());
       const configured = localStorage.getItem('workout_configured') === 'true';
       const optedIn = localStorage.getItem('workout_hub_optin') === 'true';
       setIsConfigured(configured);
@@ -616,10 +638,7 @@ export default function WorkoutPage() {
       setConfigOpen(optedIn);
     };
     window.addEventListener('storage', onStorage);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('storage', onStorage);
-    };
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   useEffect(() => {
@@ -750,6 +769,13 @@ export default function WorkoutPage() {
   };
 
   const handleOpenConfigHub = () => {
+    const currentCustom = getInitialCustomRoutines();
+    const count =
+      currentCustom.length > 0 ? Math.min(8, Math.max(1, currentCustom.length)) : 3;
+    setCustomRoutinesStore(currentCustom);
+    setRoutineCount(count);
+    setDraftRoutines(buildCustomDraftRoutines(count, currentCustom));
+    setConfigMode('custom');
     setIsConfigured(false);
     setShowRoutinesList(false);
     setSessionActive(false);
@@ -761,10 +787,20 @@ export default function WorkoutPage() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleSelectCustomMode = () => {
+    const count =
+      customRoutinesStore.length > 0
+        ? Math.min(8, Math.max(1, customRoutinesStore.length))
+        : routineCount;
+    setConfigMode('custom');
+    setRoutineCount(count);
+    setDraftRoutines(buildCustomDraftRoutines(count, customRoutinesStore));
+  };
+
   const handleRoutineCountChange = (newCount) => {
     const count = parseInt(newCount, 10) || 3;
     setRoutineCount(count);
-    setDraftRoutines(buildCustomDraftRoutines(count, savedRoutines));
+    setDraftRoutines(buildCustomDraftRoutines(count, customRoutinesStore));
   };
 
   const handleDraftRoutineNameChange = (routineIdx, value) => {
@@ -950,6 +986,9 @@ export default function WorkoutPage() {
 
         return { id: i + 1, name, selections };
       });
+
+      setCustomRoutinesStore(finalRoutines);
+      localStorage.setItem('bip_custom_routines_store', JSON.stringify(finalRoutines));
     } else {
       finalRoutines = JSON.parse(JSON.stringify(PRESET_ROUTINES_DATA[presetLevel] || []));
     }
@@ -1451,32 +1490,34 @@ export default function WorkoutPage() {
   let flatActiveExerciseCounter = 0;
   const hideOverviewSections = !isWorkoutEnabled || sessionActive || showRoutinesList;
 
-  const fieldBg = isLight ? '#ffffff' : '#09090b';
-  const fieldFg = isLight ? '#111827' : '#ffffff';
-  const fieldBorder = isLight ? '#94a3b8' : '#71717a';
-  const addonBg = isLight ? '#f1f5f9' : '#18181b';
-
   return (
     <div className="row justify-content-center mb-0 pb-0">
       <style>{`
-        .workout-page-root .form-control,
-        .workout-page-root .form-select,
-        .workout-page-root input.form-control,
-        .workout-page-root select.form-select,
-        .workout-page-root .bip-select-trigger {
-          background-color: ${fieldBg} !important;
-          color: ${fieldFg} !important;
-          -webkit-text-fill-color: ${fieldFg} !important;
-          border-color: ${fieldBorder} !important;
+        .workout-page-root .form-check-input {
+          accent-color: var(--accent-color) !important;
+        }
+        .workout-page-root .form-check-input:checked {
+          background-color: var(--accent-color) !important;
+          border-color: var(--accent-color) !important;
+          background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3e%3cpath fill='none' stroke='%23111111' stroke-linecap='round' stroke-linejoin='round' stroke-width='3' d='m6 10 3 3 6-6'/%3e%3c/svg%3e") !important;
+        }
+        .workout-page-root .form-check-input:focus {
+          border-color: var(--accent-color) !important;
+          box-shadow: 0 0 0 0.16rem color-mix(in srgb, var(--accent-color) 35%, transparent) !important;
+        }
+        .workout-page-root .bip-select-trigger,
+        .workout-page-root select.form-select {
+          border-color: var(--accent-color) !important;
         }
         .workout-page-root .bip-select-trigger:focus,
-        .workout-page-root .bip-select-trigger[aria-expanded="true"] {
+        .workout-page-root .bip-select-trigger[aria-expanded="true"],
+        .workout-page-root select.form-select:focus {
           border-color: var(--accent-color) !important;
-          box-shadow: 0 0 0 0.15rem color-mix(in srgb, var(--accent-color) 28%, transparent) !important;
+          box-shadow: 0 0 0 0.16rem color-mix(in srgb, var(--accent-color) 35%, transparent) !important;
           outline: none !important;
         }
         .workout-page-root .bip-select-menu {
-          background-color: ${fieldBg} !important;
+          background-color: var(--bg-card, #18181b) !important;
           border: 1px solid var(--accent-color) !important;
           box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
           scrollbar-color: var(--accent-color) transparent;
@@ -1491,32 +1532,15 @@ export default function WorkoutPage() {
         }
         .workout-page-root .bip-select-option {
           background-color: transparent;
-          color: ${fieldFg};
+          color: var(--text-color, #ffffff);
           line-height: 1.25;
         }
         .workout-page-root .bip-select-option:hover,
-        .workout-page-root .bip-select-option:focus-visible {
-          background-color: var(--accent-color) !important;
-          color: #111111 !important;
-          outline: none;
-        }
+        .workout-page-root .bip-select-option:focus-visible,
         .workout-page-root .bip-select-option.is-selected {
           background-color: var(--accent-color) !important;
           color: #111111 !important;
-        }
-        .workout-page-root .form-control::placeholder {
-          color: ${isLight ? '#64748b' : '#cbd5e1'} !important;
-          -webkit-text-fill-color: ${isLight ? '#64748b' : '#cbd5e1'} !important;
-          opacity: 1 !important;
-        }
-        .workout-page-root .input-group-text {
-          background-color: ${addonBg} !important;
-          color: ${fieldFg} !important;
-          border-color: ${fieldBorder} !important;
-        }
-        .workout-page-root select option {
-          background-color: ${fieldBg};
-          color: ${fieldFg};
+          outline: none;
         }
         .workout-page-root .bip-five-scroll {
           max-height: 195px !important;
@@ -1628,7 +1652,7 @@ export default function WorkoutPage() {
                       className={`btn btn-sm px-4 py-2 rounded-pill fw-bold shadow-sm ${
                         configMode !== 'custom' ? 'btn-outline-secondary' : ''
                       }`}
-                      onClick={() => setConfigMode('custom')}
+                      onClick={handleSelectCustomMode}
                       style={
                         configMode === 'custom'
                           ? { backgroundColor: 'var(--accent-color)', color: '#111' }
@@ -2055,10 +2079,7 @@ export default function WorkoutPage() {
                         >
                           {isFirst && (
                             <>
-                              <span
-                                className="badge mb-2"
-                                style={{ backgroundColor: 'var(--accent-color)', color: '#111' }}
-                              >
+                              <span className="badge bg-warning text-dark mb-2">
                                 Up Next Today
                               </span>
                               <br />
@@ -2596,18 +2617,9 @@ export default function WorkoutPage() {
                         <div key={dateStr} className="d-flex flex-column gap-2">
                           <button
                             type="button"
-                            className="btn btn-sm text-start d-flex justify-content-between align-items-center py-2 px-3 rounded-3"
-                            style={{
-                              border: `1px solid ${
-                                isEditingThisDate
-                                  ? 'var(--accent-color)'
-                                  : isLight
-                                  ? 'rgba(0,0,0,0.2)'
-                                  : 'rgba(255,255,255,0.2)'
-                              }`,
-                              color: isEditingThisDate ? 'var(--accent-color)' : fieldFg,
-                              backgroundColor: fieldBg,
-                            }}
+                            className={`btn btn-sm text-start d-flex justify-content-between align-items-center py-2 px-3 rounded-3 ${
+                              isEditingThisDate ? 'btn-outline-warning' : 'btn-outline-secondary'
+                            }`}
                             onClick={() => handleLoadLogForEditing(dateStr)}
                           >
                             <span>
@@ -3000,19 +3012,14 @@ export default function WorkoutPage() {
               {!isCustomExercise(mediaTargetExercise) ? (
                 <div className="text-center">
                   <div className="d-flex flex-column align-items-center gap-3">
-                    {[
-                      { suffix: 'main', maxH: '280px' },
-                      { suffix: 'start', maxH: '220px' },
-                      { suffix: 'peak', maxH: '220px' },
-                    ].map((v) => {
-                      const fileName = `${mediaTargetExercise.toLowerCase()} ${v.suffix}.webp`;
-                      const src = `/img/flat/${encodeURIComponent(fileName)}`;
+                    {getExerciseMediaFiles(mediaTargetExercise).map((v) => {
+                      const src = `/img/flat/${encodeURIComponent(v.fileName)}`;
                       if (brokenFlatImgs[src]) return null;
                       return (
                         <img
-                          key={v.suffix}
+                          key={v.fileName}
                           src={src}
-                          alt={`${mediaTargetExercise} ${v.suffix}`}
+                          alt={`${mediaTargetExercise} - ${v.fileName.replace('.webp', '')}`}
                           className="img-fluid rounded-3 shadow"
                           style={{ maxHeight: v.maxH, objectFit: 'contain' }}
                           onError={() =>
