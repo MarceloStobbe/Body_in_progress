@@ -146,6 +146,10 @@ export default function LoginPage() {
       perEmailCache = {};
     }
 
+    const cachedPhoto = perEmailCache?.profile_photo || perEmailCache?.profilePhoto || '';
+    const apiPhoto = rawUser?.profile_photo || rawUser?.profilePhoto || '';
+    const resolvedPhoto = cachedPhoto.startsWith('data:') ? cachedPhoto : apiPhoto || cachedPhoto || '';
+
     const resolvedUser = {
       ...perEmailCache,
       ...(rawUser || {}),
@@ -156,12 +160,13 @@ export default function LoginPage() {
         rawUser?.bipUsername ||
         perEmailCache?.bip_username ||
         '',
-      profile_photo:
-        rawUser?.profile_photo ??
-        rawUser?.profilePhoto ??
-        perEmailCache?.profile_photo ??
-        '',
+      profile_photo: resolvedPhoto,
+      profilePhoto: resolvedPhoto,
     };
+
+    if (normalizedEmail) {
+      localStorage.setItem(`bip_profile_${normalizedEmail}`, JSON.stringify(resolvedUser));
+    }
 
     logout();
     login({

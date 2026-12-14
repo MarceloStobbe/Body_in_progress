@@ -63,7 +63,7 @@ const FEATURE_CARDS = [
 
 export default function HomePage() {
   return (
-    <div style={{ '--accent-color': SITE_ACCENT_COLOR, overflowX: 'hidden' }}>
+    <div style={{ '--accent-color': SITE_ACCENT_COLOR }}>
       <div className="mb-3 text-center">
         <img
           src="/img/bodyinprogress.png"
@@ -74,10 +74,7 @@ export default function HomePage() {
       </div>
 
       <div className="py-2 text-center">
-        <div
-          className="d-flex flex-nowrap align-items-start justify-content-between w-100 gap-1 gap-sm-3 mb-4"
-          style={{ overflowX: 'hidden' }}
-        >
+        <div className="d-flex flex-nowrap align-items-start justify-content-between w-100 gap-1 gap-sm-3 mb-4">
           {FEATURE_ICONS.map((item) => (
             <div
               key={item.label}

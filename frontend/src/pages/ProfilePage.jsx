@@ -45,15 +45,46 @@ function readUserScopedProfile(user) {
     }
   }
 
-  const initialName = user?.name ?? scoped?.name ?? '';
+  let globalProfile = {};
+  try {
+    globalProfile = JSON.parse(localStorage.getItem('bip_user_profile') || '{}') || {};
+  } catch {
+    globalProfile = {};
+  }
+
+  const initialName = user?.name || scoped?.name || globalProfile?.name || '';
   const initialBipUsername = normalizeBipUsername(
-    user?.bip_username ?? user?.bipUsername ?? scoped?.bip_username ?? ''
+    user?.bip_username ||
+      user?.bipUsername ||
+      scoped?.bip_username ||
+      scoped?.bipUsername ||
+      globalProfile?.bip_username ||
+      globalProfile?.bipUsername ||
+      ''
   );
   const initialBirthDate = formatDateInput(
-    user?.birth_date ?? user?.birthDate ?? scoped?.birth_date ?? ''
+    user?.birth_date ||
+      user?.birthDate ||
+      scoped?.birth_date ||
+      scoped?.birthDate ||
+      globalProfile?.birth_date ||
+      globalProfile?.birthDate ||
+      ''
   );
-  const initialPhoto =
-    user?.profile_photo ?? user?.profilePhoto ?? scoped?.profile_photo ?? '';
+
+  const candidates = [
+    scoped?.profile_photo,
+    scoped?.profilePhoto,
+    user?.profile_photo,
+    user?.profilePhoto,
+    globalProfile?.profile_photo,
+    globalProfile?.profilePhoto,
+    localStorage.getItem('bip_user_profile_photo') || '',
+    window?.userProfilePhotoUrl || '',
+  ].filter(Boolean);
+
+  const dataUrlCandidate = candidates.find((p) => String(p).startsWith('data:'));
+  const initialPhoto = dataUrlCandidate || candidates[0] || '';
 
   return {
     email,
@@ -162,10 +193,12 @@ export default function ProfilePage() {
 
   useEffect(() => {
     const synced = readUserScopedProfile(user);
-    setName(synced.name);
-    setBipUsername(synced.bipUsername);
-    setBirthDate(synced.birthDate);
-    setExistingPhoto(synced.profilePhoto);
+    if (synced.name) setName(synced.name);
+    if (synced.bipUsername) setBipUsername(synced.bipUsername);
+    if (synced.birthDate) setBirthDate(synced.birthDate);
+    if (synced.profilePhoto) {
+      setExistingPhoto((prev) => synced.profilePhoto || prev);
+    }
     setHasNewImage(false);
   }, [user]);
 
@@ -470,21 +503,28 @@ export default function ProfilePage() {
       exportCanvas.toBlob((blob) => resolve(blob), 'image/png', 0.95);
     });
 
-  const syncAuthProfile = (updatedFields, croppedDataUrl) => {
-    const email = String(user?.email || '').trim().toLowerCase();
-    const trimmedName = name.trim();
-    const normalizedHandle = normalizeBipUsername(bipUsername);
-    const resolvedPhoto =
-      croppedDataUrl ||
-      updatedFields?.profile_photo ||
-      updatedFields?.profilePhoto ||
+  const syncAuthProfile = (updatedFields, resolvedPhotoValue) => {
+    const email = String(
+      updatedFields?.email || user?.email || initialData.email || ''
+    )
+      .trim()
+      .toLowerCase();
+    const trimmedName = name.trim() || updatedFields?.name || user?.name || '';
+    const normalizedHandle =
+      normalizeBipUsername(bipUsername) ||
+      normalizeBipUsername(updatedFields?.bip_username || updatedFields?.bipUsername || '');
+    const fallbackPhoto =
       existingPhoto ||
+      user?.profile_photo ||
+      user?.profilePhoto ||
+      localStorage.getItem('bip_user_profile_photo') ||
       '';
+    const resolvedPhoto = resolvedPhotoValue || fallbackPhoto || '';
 
     const nextUser = {
       ...(user || {}),
       email,
-      name: trimmedName || user?.name || '',
+      name: trimmedName,
       bip_username: normalizedHandle,
       birth_date: birthDate || '',
       birthDate: birthDate || '',
@@ -500,6 +540,11 @@ export default function ProfilePage() {
 
     if (email) {
       localStorage.setItem(`bip_profile_${email}`, JSON.stringify(nextUser));
+    }
+
+    if (resolvedPhoto) {
+      localStorage.setItem('bip_user_profile_photo', resolvedPhoto);
+      window.userProfilePhotoUrl = resolvedPhoto;
     }
 
     setExistingPhoto(resolvedPhoto);
@@ -549,16 +594,30 @@ export default function ProfilePage() {
         });
       }
 
+      const currentSavedPhoto =
+        existingPhoto ||
+        user?.profile_photo ||
+        user?.profilePhoto ||
+        localStorage.getItem('bip_user_profile_photo') ||
+        '';
       const token =
         localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
       const formData = new FormData();
       formData.append('name', trimmedName);
       formData.append('bip_username', normalizedHandle);
       formData.append('birth_date', birthDate);
+
       if (croppedBlob) {
         formData.append('profile_photo', croppedBlob, 'profile_photo.png');
-      } else if (fileInputRef.current?.files?.[0]) {
+      } else if (hasNewImage && fileInputRef.current?.files?.[0]) {
         formData.append('profile_photo', fileInputRef.current.files[0]);
+      } else if (currentSavedPhoto) {
+        formData.append('existing_profile_photo', currentSavedPhoto);
+        formData.append('keep_existing_photo', 'true');
+        if (!currentSavedPhoto.startsWith('data:')) {
+          formData.append('profile_photo_url', currentSavedPhoto);
+          formData.append('profile_photo', currentSavedPhoto);
+        }
       }
 
       const headers = { 'X-Requested-With': 'XMLHttpRequest' };
@@ -589,9 +648,23 @@ export default function ProfilePage() {
         return;
       }
 
-      const backendPhoto = apiData?.user?.profile_photo || apiData?.profile_photo || '';
-      const finalPhoto = croppedDataUrl || backendPhoto || existingPhoto;
-      syncAuthProfile({ ...(apiData?.user || apiData || {}), profile_photo: finalPhoto }, finalPhoto);
+      const backendPhoto =
+        apiData?.user?.profile_photo ||
+        apiData?.user?.profilePhoto ||
+        apiData?.profile_photo ||
+        apiData?.profilePhoto ||
+        '';
+
+      const finalPhoto =
+        croppedDataUrl ||
+        (currentSavedPhoto.startsWith('data:')
+          ? currentSavedPhoto
+          : backendPhoto || currentSavedPhoto);
+
+      syncAuthProfile(
+        { ...(apiData?.user || apiData || {}), profile_photo: finalPhoto },
+        finalPhoto
+      );
 
       setHasNewImage(false);
       setStatusType('success');
