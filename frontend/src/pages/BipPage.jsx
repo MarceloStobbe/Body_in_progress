@@ -1,16 +1,81 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
 
-const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000/api').replace(
-  /\/api\/?$/,
-  ''
-);
-
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
+function removePersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      memoryStore.delete(key);
+    }
+    return;
+  }
+  memoryStore.delete(key);
+}
 
 function getAuthHeaders(includeJson = true) {
   const token =
-    localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
   const headers = { 'X-Requested-With': 'XMLHttpRequest' };
   if (includeJson) {
     headers['Content-Type'] = 'application/json';
@@ -23,7 +88,7 @@ function getAuthHeaders(includeJson = true) {
 
 function getAccountScopeKey() {
   try {
-    const profileObj = JSON.parse(localStorage.getItem('bip_user_profile') || 'null');
+    const profileObj = JSON.parse(readPersistenceValue('bip_user_profile') || 'null');
     if (profileObj?.email) {
       return (
         String(profileObj.email)
@@ -37,10 +102,10 @@ function getAccountScopeKey() {
   }
 
   const raw =
-    localStorage.getItem('bip_user_email') ||
-    localStorage.getItem('user_email') ||
-    localStorage.getItem('bip_user_id') ||
-    localStorage.getItem('user_id') ||
+    readPersistenceValue('bip_user_email') ||
+    readPersistenceValue('user_email') ||
+    readPersistenceValue('bip_user_id') ||
+    readPersistenceValue('user_id') ||
     'guest';
   return String(raw).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'guest';
 }
@@ -56,7 +121,8 @@ function resolveMediaSrc(rawUrl) {
   ) {
     return rawUrl;
   }
-  return `${API_ORIGIN}/static/uploads/bip_media/${rawUrl}`;
+  const baseOrigin = API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '');
+  return `${baseOrigin}/static/uploads/bip_media/${rawUrl}`;
 }
 
 function parseStoryTimestamp(story) {
@@ -146,12 +212,12 @@ function getTransformCss(panX, panY, zoomLevel, srcW, srcH, containerW, containe
 
 function readActiveTheme() {
   if (typeof document === 'undefined') return 'dark';
-  return document.body.getAttribute('data-theme') || localStorage.getItem('BIP_theme') || 'dark';
+  return document.body.getAttribute('data-theme') || readPersistenceValue('BIP_theme') || 'dark';
 }
 
 function readStoredList(key, fallbackArray) {
   try {
-    const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+    const parsed = JSON.parse(readPersistenceValue(key) || 'null');
     if (Array.isArray(parsed)) return parsed;
   } catch {
     return fallbackArray;
@@ -159,9 +225,19 @@ function readStoredList(key, fallbackArray) {
   return fallbackArray;
 }
 
+function readStoredObject(key, fallbackObj) {
+  try {
+    const parsed = JSON.parse(readPersistenceValue(key) || 'null');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {
+    return fallbackObj;
+  }
+  return fallbackObj;
+}
+
 function readActiveProfile() {
   try {
-    const parsed = JSON.parse(localStorage.getItem('bip_user_profile') || 'null');
+    const parsed = JSON.parse(readPersistenceValue('bip_user_profile') || 'null');
     if (parsed && typeof parsed === 'object') return parsed;
   } catch {
     return {};
@@ -170,6 +246,7 @@ function readActiveProfile() {
 }
 
 export default function BipPage() {
+  const localMode = isLocalTestMode();
   const [theme, setTheme] = useState(() => readActiveTheme());
   const [accountKey, setAccountKey] = useState(() => getAccountScopeKey());
   const [profileSnapshot, setProfileSnapshot] = useState(() => readActiveProfile());
@@ -236,57 +313,150 @@ export default function BipPage() {
 
   const postsStorageKey = `bip_posts_history_${accountKey}`;
   const storiesStorageKey = `bip_stories_history_${accountKey}`;
+  const stateStorageKey = `bip_social_state_${accountKey}`;
 
   const [stories, setStories] = useState(() =>
-    readStoredList(`bip_stories_history_${getAccountScopeKey()}`, []).filter(isStoryWithin24Hours)
+    localMode
+      ? readStoredList(`bip_stories_history_${getAccountScopeKey()}`, []).filter(isStoryWithin24Hours)
+      : []
   );
 
   const [posts, setPosts] = useState(() =>
-    readStoredList(`bip_posts_history_${getAccountScopeKey()}`, [])
+    localMode ? readStoredList(`bip_posts_history_${getAccountScopeKey()}`, []) : []
   );
 
   const [blockedUserIds, setBlockedUserIds] = useState([]);
   const [blockedUsernames, setBlockedUsernames] = useState([]);
 
+  const [currentTab, setCurrentTab] = useState('home');
+  const [followingState, setFollowingState] = useState(() =>
+    localMode ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).following || {} : {}
+  );
+  const [likedState, setLikedState] = useState(() =>
+    localMode ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).liked || {} : {}
+  );
+  const [commentsByPost, setCommentsByPost] = useState(() =>
+    localMode ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).comments || {} : {}
+  );
+  const [commentDrafts, setCommentDrafts] = useState({});
+  const [captionOverrides, setCaptionOverrides] = useState(() =>
+    localMode
+      ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).captionOverrides || {}
+      : {}
+  );
+  const [editDrafts, setEditDrafts] = useState({});
+  const [activities, setActivities] = useState(() =>
+    localMode ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).activities || [] : []
+  );
+
+  const persistBipDataToNeon = useCallback(
+    (payload) => {
+      if (localMode) return;
+      fetch(buildApiUrl('/api/bip/state'), {
+        method: 'PUT',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  const recordBipInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue(`bip_interactions_${accountKey}`) || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue(`bip_interactions_${accountKey}`, JSON.stringify(next));
+        } catch {
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/bip/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode, accountKey]
+  );
+
   useEffect(() => {
-    localStorage.removeItem('bip_posts_history');
-    localStorage.removeItem('bip_stories_history');
+    if (!localMode) {
+      try {
+        localStorage.removeItem('bip_posts_history');
+        localStorage.removeItem('bip_stories_history');
+        localStorage.removeItem(postsStorageKey);
+        localStorage.removeItem(storiesStorageKey);
+        localStorage.removeItem(stateStorageKey);
+      } catch {
+        // ignore storage access errors
+      }
+      setStories([]);
+      setPosts([]);
+      setBlockedUserIds([]);
+      setBlockedUsernames([]);
+      setCurrentTab('home');
+      setFollowingState({});
+      setLikedState({});
+      setCommentsByPost({});
+      setCommentDrafts({});
+      setCaptionOverrides({});
+      setEditDrafts({});
+      setActivities([]);
+      return;
+    }
+
+    removePersistenceValue('bip_posts_history');
+    removePersistenceValue('bip_stories_history');
     const freshStories = readStoredList(storiesStorageKey, []).filter(isStoryWithin24Hours);
     setStories(freshStories);
-    try {
-      localStorage.setItem(storiesStorageKey, JSON.stringify(freshStories));
-    } catch {
-      // ignore storage quota errors
-    }
+    writePersistenceValue(storiesStorageKey, JSON.stringify(freshStories));
     setPosts(readStoredList(postsStorageKey, []));
+    const savedState = readStoredObject(stateStorageKey, {});
     setBlockedUserIds([]);
     setBlockedUsernames([]);
     setCurrentTab('home');
-    setFollowingState({});
-    setLikedState({});
-    setCommentsByPost({});
+    setFollowingState(savedState.following || {});
+    setLikedState(savedState.liked || {});
+    setCommentsByPost(savedState.comments || {});
     setCommentDrafts({});
-    setCaptionOverrides({});
+    setCaptionOverrides(savedState.captionOverrides || {});
     setEditDrafts({});
-    setActivities([]);
-  }, [accountKey, postsStorageKey, storiesStorageKey]);
+    setActivities(savedState.activities || []);
+  }, [localMode, accountKey, postsStorageKey, storiesStorageKey, stateStorageKey]);
 
   const refreshBipData = useCallback(() => {
     const headers = getAuthHeaders(false);
-    if (!headers.Authorization) return;
 
     Promise.all([
-      fetch('/api/bip/posts', { credentials: 'include', headers }).then((r) =>
-        r.ok ? r.json() : null
-      ),
-      fetch('/api/bip/stories', { credentials: 'include', headers }).then((r) =>
-        r.ok ? r.json() : null
-      ),
-      fetch('/api/bip/users/blocked', { credentials: 'include', headers }).then((r) =>
-        r.ok ? r.json() : null
-      ),
+      fetch(buildApiUrl('/api/bip/posts'), { credentials: 'include', headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch(buildApiUrl('/api/bip/stories'), { credentials: 'include', headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch(buildApiUrl('/api/bip/users/blocked'), { credentials: 'include', headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch(buildApiUrl('/api/bip/state'), { credentials: 'include', headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
     ])
-      .then(([serverPosts, serverStories, blockedData]) => {
+      .then(([serverPosts, serverStories, blockedData, stateData]) => {
         const idsSet = new Set();
         const namesSet = new Set();
 
@@ -304,8 +474,14 @@ export default function BipPage() {
         setBlockedUserIds(Array.from(idsSet));
         setBlockedUsernames(Array.from(namesSet));
 
-        if (Array.isArray(serverPosts)) {
-          const activePosts = serverPosts.filter((p) => {
+        const postsList = Array.isArray(serverPosts)
+          ? serverPosts
+          : Array.isArray(serverPosts?.posts)
+          ? serverPosts.posts
+          : null;
+
+        if (postsList) {
+          const activePosts = postsList.filter((p) => {
             if (p.is_deleted) return false;
             const pid = p.user_id !== undefined && p.user_id !== null ? String(p.user_id) : '';
             const pauthor = String(p.author_name || '').trim().toLowerCase();
@@ -314,8 +490,14 @@ export default function BipPage() {
           setPosts(activePosts);
         }
 
-        if (Array.isArray(serverStories)) {
-          const activeStories = serverStories.filter((s) => {
+        const storiesList = Array.isArray(serverStories)
+          ? serverStories
+          : Array.isArray(serverStories?.stories)
+          ? serverStories.stories
+          : null;
+
+        if (storiesList) {
+          const activeStories = storiesList.filter((s) => {
             if (s.is_deleted) return false;
             if (!isStoryWithin24Hours(s)) return false;
             const sid = s.user_id !== undefined && s.user_id !== null ? String(s.user_id) : '';
@@ -323,6 +505,25 @@ export default function BipPage() {
             return !idsSet.has(sid) && (!sauthor || !namesSet.has(sauthor));
           });
           setStories(activeStories);
+        }
+
+        const resolvedState = stateData?.state || stateData;
+        if (resolvedState && typeof resolvedState === 'object') {
+          if (resolvedState.following && typeof resolvedState.following === 'object') {
+            setFollowingState(resolvedState.following);
+          }
+          if (resolvedState.liked && typeof resolvedState.liked === 'object') {
+            setLikedState(resolvedState.liked);
+          }
+          if (resolvedState.comments && typeof resolvedState.comments === 'object') {
+            setCommentsByPost(resolvedState.comments);
+          }
+          if (resolvedState.captionOverrides && typeof resolvedState.captionOverrides === 'object') {
+            setCaptionOverrides(resolvedState.captionOverrides);
+          }
+          if (Array.isArray(resolvedState.activities)) {
+            setActivities(resolvedState.activities);
+          }
         }
       })
       .catch(() => {});
@@ -341,30 +542,15 @@ export default function BipPage() {
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(postsStorageKey, JSON.stringify(posts));
-    } catch {
-      return;
-    }
-  }, [posts, postsStorageKey]);
+    if (!localMode) return;
+    writePersistenceValue(postsStorageKey, JSON.stringify(posts));
+  }, [localMode, posts, postsStorageKey]);
 
   useEffect(() => {
-    try {
-      const validStories = stories.filter(isStoryWithin24Hours);
-      localStorage.setItem(storiesStorageKey, JSON.stringify(validStories));
-    } catch {
-      return;
-    }
-  }, [stories, storiesStorageKey]);
-
-  const [currentTab, setCurrentTab] = useState('home');
-  const [followingState, setFollowingState] = useState({});
-  const [likedState, setLikedState] = useState({});
-  const [commentsByPost, setCommentsByPost] = useState({});
-  const [commentDrafts, setCommentDrafts] = useState({});
-  const [captionOverrides, setCaptionOverrides] = useState({});
-  const [editDrafts, setEditDrafts] = useState({});
-  const [activities, setActivities] = useState([]);
+    if (!localMode) return;
+    const validStories = stories.filter(isStoryWithin24Hours);
+    writePersistenceValue(storiesStorageKey, JSON.stringify(validStories));
+  }, [localMode, stories, storiesStorageKey]);
 
   const [openPostMenuId, setOpenPostMenuId] = useState(null);
   const [openStoryMenu, setOpenStoryMenu] = useState(false);
@@ -409,6 +595,46 @@ export default function BipPage() {
   const [feedAudioEnabled, setFeedAudioEnabled] = useState(false);
   const [playingFeedPostId, setPlayingFeedPostId] = useState(null);
   const [containerSize, setContainerSize] = useState({ width: 420, height: 420 });
+
+  const syncSocialState = useCallback(
+    (nextPartial) => {
+      const nextFollowing =
+        nextPartial.following !== undefined ? nextPartial.following : followingState;
+      const nextLiked = nextPartial.liked !== undefined ? nextPartial.liked : likedState;
+      const nextComments =
+        nextPartial.comments !== undefined ? nextPartial.comments : commentsByPost;
+      const nextCaptionOverrides =
+        nextPartial.captionOverrides !== undefined
+          ? nextPartial.captionOverrides
+          : captionOverrides;
+      const nextActivities =
+        nextPartial.activities !== undefined ? nextPartial.activities : activities;
+
+      const fullState = {
+        following: nextFollowing,
+        liked: nextLiked,
+        comments: nextComments,
+        captionOverrides: nextCaptionOverrides,
+        activities: nextActivities,
+      };
+
+      if (localMode) {
+        writePersistenceValue(stateStorageKey, JSON.stringify(fullState));
+      } else {
+        persistBipDataToNeon(fullState);
+      }
+    },
+    [
+      localMode,
+      stateStorageKey,
+      followingState,
+      likedState,
+      commentsByPost,
+      captionOverrides,
+      activities,
+      persistBipDataToNeon,
+    ]
+  );
 
   const stateRef = useRef({
     zoomLevel: 100,
@@ -566,6 +792,19 @@ export default function BipPage() {
       if (!e.target.closest('.bip-music-search-wrap')) {
         setMusicDropdownOpen(false);
       }
+
+      const targetEl = e.target.closest('button, a, [role="button"]');
+      if (targetEl) {
+        const label =
+          targetEl.getAttribute('aria-label') ||
+          targetEl.getAttribute('title') ||
+          targetEl.id ||
+          (targetEl.textContent || '').trim().slice(0, 60);
+        recordBipInteraction('click', {
+          element_id: targetEl.id || '',
+          label,
+        });
+      }
     };
 
     document.addEventListener('click', handleDocClick);
@@ -574,7 +813,7 @@ export default function BipPage() {
       document.body.classList.remove('bip-page');
       document.body.classList.remove('bip-story-viewing');
     };
-  }, []);
+  }, [recordBipInteraction]);
 
   useEffect(() => {
     const createEl = createPostModalRef.current;
@@ -798,6 +1037,7 @@ export default function BipPage() {
     setIsSubmitting(false);
     activeSubmissionKeyRef.current = null;
     measurePreviewContainer();
+    recordBipInteraction('open_composer', { mode });
     if (createPostModalRef.current) {
       Modal.getOrCreateInstance(createPostModalRef.current).show();
     }
@@ -919,6 +1159,16 @@ export default function BipPage() {
 
   const appendPublishedItem = (isStoryMode, serverPayload) => {
     const nowIso = new Date().toISOString();
+    const nextActivities = [
+      {
+        id: Date.now(),
+        type: 'general',
+        text: isStoryMode ? 'Created a new story' : 'Created a new publication',
+        time: 'Just now',
+      },
+      ...activities,
+    ];
+
     if (isStoryMode) {
       const createdStory = serverPayload || {
         id: Date.now(),
@@ -931,11 +1181,14 @@ export default function BipPage() {
         media_url: uploadedMediaUrl,
         created_at: nowIso,
       };
-      setStories((prev) => [createdStory, ...prev.filter(isStoryWithin24Hours)]);
-      setActivities((prev) => [
-        { id: Date.now(), type: 'general', text: 'Created a new story', time: 'Just now' },
-        ...prev,
-      ]);
+      const nextStories = [createdStory, ...stories.filter(isStoryWithin24Hours)];
+      setStories(nextStories);
+      if (localMode) {
+        writePersistenceValue(storiesStorageKey, JSON.stringify(nextStories));
+      }
+      setActivities(nextActivities);
+      syncSocialState({ activities: nextActivities });
+      recordBipInteraction('create_story', { story_id: createdStory.id });
     } else {
       const createdPost = serverPayload || {
         id: Date.now(),
@@ -948,16 +1201,14 @@ export default function BipPage() {
         media_url: uploadedMediaUrl,
         created_at: nowIso,
       };
-      setPosts((prev) => [createdPost, ...prev]);
-      setActivities((prev) => [
-        {
-          id: Date.now(),
-          type: 'general',
-          text: 'Created a new publication',
-          time: 'Just now',
-        },
-        ...prev,
-      ]);
+      const nextPosts = [createdPost, ...posts];
+      setPosts(nextPosts);
+      if (localMode) {
+        writePersistenceValue(postsStorageKey, JSON.stringify(nextPosts));
+      }
+      setActivities(nextActivities);
+      syncSocialState({ activities: nextActivities });
+      recordBipInteraction('create_post', { post_id: createdPost.id });
     }
 
     stopPreviewAudio();
@@ -976,7 +1227,7 @@ export default function BipPage() {
   };
 
   const sendPostData = (formData, isStoryMode, fallbackMediaUrl) => {
-    const endpoint = isStoryMode ? '/api/bip/stories' : '/api/bip/posts';
+    const endpoint = buildApiUrl(isStoryMode ? '/api/bip/stories' : '/api/bip/posts');
 
     fetch(endpoint, {
       method: 'POST',
@@ -993,9 +1244,26 @@ export default function BipPage() {
       })
       .then((data) => {
         const payload = data.story || data.post || data.data || null;
-        if (data.status === 'success' || data.ok || payload) {
+        if (payload) {
           appendPublishedItem(isStoryMode, payload);
+        } else if (localMode) {
+          appendPublishedItem(isStoryMode, {
+            id: Date.now(),
+            author_name: currentUserHandle,
+            caption: captionInput,
+            music: selectedMusicTrack,
+            music_preview_url: selectedMusicPreviewUrl,
+            is_video: isVideoMedia,
+            is_muted: isMutedVideo,
+            media_url: fallbackMediaUrl,
+            created_at: new Date().toISOString(),
+          });
         } else {
+          refreshBipData();
+        }
+      })
+      .catch(() => {
+        if (localMode) {
           appendPublishedItem(isStoryMode, {
             id: Date.now(),
             author_name: currentUserHandle,
@@ -1008,19 +1276,6 @@ export default function BipPage() {
             created_at: new Date().toISOString(),
           });
         }
-      })
-      .catch(() => {
-        appendPublishedItem(isStoryMode, {
-          id: Date.now(),
-          author_name: currentUserHandle,
-          caption: captionInput,
-          music: selectedMusicTrack,
-          music_preview_url: selectedMusicPreviewUrl,
-          is_video: isVideoMedia,
-          is_muted: isMutedVideo,
-          media_url: fallbackMediaUrl,
-          created_at: new Date().toISOString(),
-        });
       })
       .finally(() => {
         setIsSubmitting(false);
@@ -1122,6 +1377,7 @@ export default function BipPage() {
     stopActiveStoryAudio();
     setOpenStoryMenu(false);
     setCurrentStoryIndex(index);
+    recordBipInteraction('view_story', { index });
     if (storyViewerModalRef.current) {
       Modal.getOrCreateInstance(storyViewerModalRef.current).show();
     }
@@ -1206,7 +1462,7 @@ export default function BipPage() {
     if (!reportTarget.type || !reportTarget.id) return;
 
     try {
-      const res = await fetch('/api/reports', {
+      const res = await fetch(buildApiUrl('/api/reports'), {
         method: 'POST',
         credentials: 'include',
         headers: getAuthHeaders(true),
@@ -1219,7 +1475,7 @@ export default function BipPage() {
       });
 
       if (blockOnReport && (reportTarget.authorId || reportTarget.authorName)) {
-        await fetch('/api/bip/users/block', {
+        await fetch(buildApiUrl('/api/bip/users/block'), {
           method: 'POST',
           credentials: 'include',
           headers: getAuthHeaders(true),
@@ -1231,7 +1487,14 @@ export default function BipPage() {
         refreshBipData();
       }
 
-      if (res.ok) {
+      recordBipInteraction('submit_report', {
+        target_type: reportTarget.type,
+        target_id: reportTarget.id,
+        reason: reportReason,
+        blocked: blockOnReport,
+      });
+
+      if (res.ok || localMode) {
         setReportStatusMsg(
           blockOnReport ? 'Report submitted and user blocked.' : 'Report submitted.'
         );
@@ -1245,7 +1508,19 @@ export default function BipPage() {
         setReportStatusMsg('Could not submit report.');
       }
     } catch {
-      setReportStatusMsg('Could not submit report.');
+      if (localMode) {
+        setReportStatusMsg(
+          blockOnReport ? 'Report submitted and user blocked.' : 'Report submitted.'
+        );
+        setTimeout(() => {
+          if (reportModalRef.current) {
+            const inst = Modal.getInstance(reportModalRef.current);
+            if (inst) inst.hide();
+          }
+        }, 700);
+      } else {
+        setReportStatusMsg('Could not submit report.');
+      }
     }
   };
 
@@ -1259,38 +1534,60 @@ export default function BipPage() {
       stopActiveStoryAudio();
       const targetStory = visibleStories[currentStoryIndex];
       if (targetStory?.id) {
-        fetch(`/api/bip/stories/${targetStory.id}`, {
+        const nextStories = stories.filter((s) => String(s.id) !== String(targetStory.id));
+        const nextActivities = [
+          { id: Date.now(), type: 'general', text: 'Deleted a story', time: 'Just now' },
+          ...activities,
+        ];
+        fetch(buildApiUrl(`/api/bip/stories/${targetStory.id}`), {
           method: 'DELETE',
           credentials: 'include',
           headers: getAuthHeaders(true),
-        }).catch(() => {});
-        setStories((prev) => prev.filter((s) => String(s.id) !== String(targetStory.id)));
+        })
+          .then(() => {
+            if (!localMode) refreshBipData();
+          })
+          .catch(() => {});
+        setStories(nextStories);
+        if (localMode) {
+          writePersistenceValue(storiesStorageKey, JSON.stringify(nextStories));
+        }
+        setActivities(nextActivities);
+        syncSocialState({ activities: nextActivities });
+        recordBipInteraction('delete_story', { story_id: targetStory.id });
       }
-      setActivities((prev) => [
-        { id: Date.now(), type: 'general', text: 'Deleted a story', time: 'Just now' },
-        ...prev,
-      ]);
       if (storyViewerModalRef.current) {
         const inst = Modal.getInstance(storyViewerModalRef.current);
         if (inst) inst.hide();
       }
     } else if (deleteTarget.type === 'post' && deleteTarget.id) {
       const numericId = deleteTarget.id;
-      fetch(`/api/bip/posts/${numericId}`, {
-        method: 'DELETE',
-        credentials: 'include',
-        headers: getAuthHeaders(true),
-      }).catch(() => {});
-      setPosts((prev) => prev.filter((p) => String(p.id) !== String(numericId)));
-      setActivities((prev) => [
+      const nextPosts = posts.filter((p) => String(p.id) !== String(numericId));
+      const nextActivities = [
         {
           id: Date.now(),
           type: 'general',
           text: 'Deleted a publication',
           time: 'Just now',
         },
-        ...prev,
-      ]);
+        ...activities,
+      ];
+      fetch(buildApiUrl(`/api/bip/posts/${numericId}`), {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+      })
+        .then(() => {
+          if (!localMode) refreshBipData();
+        })
+        .catch(() => {});
+      setPosts(nextPosts);
+      if (localMode) {
+        writePersistenceValue(postsStorageKey, JSON.stringify(nextPosts));
+      }
+      setActivities(nextActivities);
+      syncSocialState({ activities: nextActivities });
+      recordBipInteraction('delete_post', { post_id: numericId });
     }
 
     setDeleteTarget({ type: null, id: null });
@@ -1298,8 +1595,8 @@ export default function BipPage() {
 
   const handleToggleFollow = (authorName) => {
     const isFollowing = Boolean(followingState[authorName]);
-    setFollowingState((prev) => ({ ...prev, [authorName]: !isFollowing }));
-    setActivities((prev) => [
+    const nextFollowing = { ...followingState, [authorName]: !isFollowing };
+    const nextActivities = [
       {
         id: Date.now(),
         type: 'follow',
@@ -1307,14 +1604,18 @@ export default function BipPage() {
         text: !isFollowing ? `Started following ${authorName}` : `Unfollowed ${authorName}`,
         time: 'Just now',
       },
-      ...prev,
-    ]);
+      ...activities,
+    ];
+    setFollowingState(nextFollowing);
+    setActivities(nextActivities);
+    syncSocialState({ following: nextFollowing, activities: nextActivities });
+    recordBipInteraction('toggle_follow', { author_name: authorName, following: !isFollowing });
   };
 
   const handleToggleLike = (postId, authorName) => {
     const isLiked = Boolean(likedState[postId]);
-    setLikedState((prev) => ({ ...prev, [postId]: !isLiked }));
-    setActivities((prev) => [
+    const nextLiked = { ...likedState, [postId]: !isLiked };
+    const nextActivities = [
       {
         id: Date.now(),
         type: 'post_ref',
@@ -1324,23 +1625,26 @@ export default function BipPage() {
           : `Unliked a publication by ${authorName}`,
         time: 'Just now',
       },
-      ...prev,
-    ]);
+      ...activities,
+    ];
+    setLikedState(nextLiked);
+    setActivities(nextActivities);
+    syncSocialState({ liked: nextLiked, activities: nextActivities });
+    recordBipInteraction('toggle_like', { post_id: postId, author_name: authorName, liked: !isLiked });
   };
 
   const handleAddComment = (postId, authorName) => {
     const text = (commentDrafts[postId] || '').trim();
     if (!text) return;
 
-    setCommentsByPost((prev) => ({
-      ...prev,
+    const nextComments = {
+      ...commentsByPost,
       [postId]: [
-        ...(prev[postId] || []),
+        ...(commentsByPost[postId] || []),
         { author: currentUserHandle, text, time: 'Just now' },
       ],
-    }));
-    setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
-    setActivities((prev) => [
+    };
+    const nextActivities = [
       {
         id: Date.now(),
         type: 'post_ref',
@@ -1348,11 +1652,18 @@ export default function BipPage() {
         text: `Commented "${text}" on ${authorName}'s post`,
         time: 'Just now',
       },
-      ...prev,
-    ]);
+      ...activities,
+    ];
+
+    setCommentsByPost(nextComments);
+    setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
+    setActivities(nextActivities);
+    syncSocialState({ comments: nextComments, activities: nextActivities });
+    recordBipInteraction('add_comment', { post_id: postId, author_name: authorName, text });
   };
 
   const handleNavigateActivity = (activity) => {
+    recordBipInteraction('navigate_activity', { activity_type: activity.type, targetId: activity.targetId });
     if (activity.type === 'follow') {
       setCurrentTab('following');
     } else if (activity.type === 'post_ref' && activity.targetId) {
@@ -1373,6 +1684,7 @@ export default function BipPage() {
   const handleToggleFeedAudio = (postId) => {
     const nextEnabled = !feedAudioEnabled;
     setFeedAudioEnabled(nextEnabled);
+    recordBipInteraction('toggle_feed_audio', { post_id: postId, enabled: nextEnabled });
     if (!nextEnabled) {
       silenceAllFeedMedia(null);
       return;
@@ -1592,9 +1904,12 @@ export default function BipPage() {
                             height: '28px',
                           }}
                           title="Delete Activity Item"
-                          onClick={() =>
-                            setActivities((prev) => prev.filter((item) => item.id !== act.id))
-                          }
+                          onClick={() => {
+                            const nextActivities = activities.filter((item) => item.id !== act.id);
+                            setActivities(nextActivities);
+                            syncSocialState({ activities: nextActivities });
+                            recordBipInteraction('delete_activity', { activity_id: act.id });
+                          }}
                         >
                           <i className="bi bi-trash fs-6"></i>
                         </button>
@@ -1955,7 +2270,21 @@ export default function BipPage() {
                             const val = Object.prototype.hasOwnProperty.call(editDrafts, currentId)
                               ? editDrafts[currentId]
                               : displayCaption;
-                            setCaptionOverrides((prev) => ({ ...prev, [currentId]: val }));
+                            const nextOverrides = { ...captionOverrides, [currentId]: val };
+                            setCaptionOverrides(nextOverrides);
+                            syncSocialState({ captionOverrides: nextOverrides });
+                            recordBipInteraction('edit_caption', {
+                              post_id: currentId,
+                              caption: val,
+                            });
+                            if (!localMode) {
+                              fetch(buildApiUrl(`/api/bip/posts/${currentId}`), {
+                                method: 'PATCH',
+                                credentials: 'include',
+                                headers: getAuthHeaders(true),
+                                body: JSON.stringify({ caption: val }),
+                              }).catch(() => {});
+                            }
                           }}
                         >
                           Save

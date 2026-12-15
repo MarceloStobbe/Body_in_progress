@@ -1,7 +1,10 @@
 venv/
+.venv/
 env/
 ENV/
+.envrc
 
+.git/
 __pycache__/
 *.pyc
 *.pyo

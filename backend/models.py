@@ -6,6 +6,7 @@ class User(db.Model):
     __tablename__ = "users"
 
     id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), nullable=True)
     username = db.Column(db.String(80), nullable=False)
     bip_username = db.Column(db.String(30), unique=True, nullable=True)
     email = db.Column(db.String(120), unique=True, nullable=False)
@@ -14,7 +15,7 @@ class User(db.Model):
     account_status = db.Column(db.String(20), nullable=False, default="active")
     status_reason = db.Column(db.Text, nullable=True)
     status_updated_at = db.Column(db.DateTime, nullable=True)
-    profile_photo = db.Column(db.String(255), nullable=True)
+    profile_photo = db.Column(db.Text, nullable=True)
     birth_date = db.Column(db.Date, nullable=True)
     height = db.Column(db.Float, nullable=True)
     theme_preference = db.Column(db.String(30), nullable=False, default="gold")
@@ -159,3 +160,138 @@ class AdminAuditLog(db.Model):
     target_id = db.Column(db.Integer, nullable=False)
     reason = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class WaterSetting(db.Model):
+    __tablename__ = "water_settings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), unique=True, nullable=False)
+    daily_goal_liters = db.Column(db.Float, nullable=False, default=2.5)
+    reminders_json = db.Column(db.Text, nullable=False, default="[]")
+    updated_at = db.Column(
+        db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+
+class WaterLog(db.Model):
+    __tablename__ = "water_logs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    log_date = db.Column(db.Date, nullable=False)
+    amount_liters = db.Column(db.Float, nullable=False)
+    logged_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class SleepSetting(db.Model):
+    __tablename__ = "sleep_settings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), unique=True, nullable=False)
+    target_hours = db.Column(db.Float, nullable=False, default=8.0)
+    checkin_time = db.Column(db.String(10), nullable=False, default="08:00")
+    reminder_enabled = db.Column(db.Boolean, nullable=False, default=True)
+    updated_at = db.Column(
+        db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+
+class SleepLog(db.Model):
+    __tablename__ = "sleep_logs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    log_date = db.Column(db.Date, nullable=False)
+    hours = db.Column(db.Float, nullable=False)
+    quality = db.Column(db.Integer, nullable=False, default=3)
+    notes = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class WorkoutRoutine(db.Model):
+    __tablename__ = "workout_routines"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    client_id = db.Column(db.String(80), nullable=False)
+    name = db.Column(db.String(120), nullable=False)
+    level = db.Column(db.String(30), nullable=False, default="custom")
+    exercises_json = db.Column(db.Text, nullable=False, default="[]")
+    updated_at = db.Column(
+        db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+
+class WorkoutSession(db.Model):
+    __tablename__ = "workout_sessions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    client_id = db.Column(db.String(80), nullable=False)
+    routine_name = db.Column(db.String(120), nullable=True)
+    duration_seconds = db.Column(db.Integer, nullable=False, default=0)
+    total_volume_kg = db.Column(db.Float, nullable=False, default=0.0)
+    completed_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    payload_json = db.Column(db.Text, nullable=False, default="{}")
+
+
+class ProgressEntry(db.Model):
+    __tablename__ = "progress_entries"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    client_id = db.Column(db.String(80), nullable=False)
+    entry_date = db.Column(db.Date, nullable=False)
+    weight_kg = db.Column(db.Float, nullable=True)
+    body_fat_pct = db.Column(db.Float, nullable=True)
+    measurements_json = db.Column(db.Text, nullable=False, default="{}")
+    notes = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class PlaylistTrack(db.Model):
+    __tablename__ = "playlist_tracks"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    client_id = db.Column(db.String(80), nullable=False)
+    title = db.Column(db.String(160), nullable=False)
+    url = db.Column(db.Text, nullable=False)
+    category = db.Column(db.String(60), nullable=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class UserAppState(db.Model):
+    __tablename__ = "user_app_states"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), unique=True, nullable=False)
+    state_json = db.Column(db.Text, nullable=False, default="{}")
+    updated_at = db.Column(
+        db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+
+class UserInteractionLog(db.Model):
+    __tablename__ = "user_interaction_logs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
+    source = db.Column(db.String(60), nullable=False, default="frontend")
+    event_type = db.Column(db.String(80), nullable=False, default="click")
+    path = db.Column(db.String(255), nullable=True)
+    details_json = db.Column(db.Text, nullable=False, default="{}")
+    occurred_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "user_id": self.user_id,
+            "source": self.source,
+            "event_type": self.event_type,
+            "path": self.path or "",
+            "details_json": self.details_json or "{}",
+            "occurred_at": self.occurred_at.strftime("%Y-%m-%d %H:%M:%S"),
+        }

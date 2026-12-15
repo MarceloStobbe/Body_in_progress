@@ -2,10 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
-const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000/api').replace(
-  /\/api\/?$/,
-  ''
-);
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
 
 const DEFAULT_ACCENT = 'default';
 const DEFAULT_ACCENT_HEX = '#82764f';
@@ -19,6 +17,87 @@ const ACCENT_THEMES = [
   { name: 'electric-blue', label: 'Electric Blue', color: '#00E5FF' },
 ];
 
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
+function removePersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      memoryStore.delete(key);
+    }
+    return;
+  }
+  memoryStore.delete(key);
+}
+
+function getAuthHeaders(includeJson = true) {
+  const token =
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 function getUserAccentStorageKey(user) {
   const identifier = (user?.email || user?.id || user?.username || '')
     .toString()
@@ -28,10 +107,13 @@ function getUserAccentStorageKey(user) {
 }
 
 export function getSavedUserAccent(user) {
+  if (!isLocalTestMode()) {
+    return readPersistenceValue(getUserAccentStorageKey(user)) || DEFAULT_ACCENT;
+  }
   const userKey = getUserAccentStorageKey(user);
   return (
-    localStorage.getItem(userKey) ||
-    localStorage.getItem('BIP_last_user_accent') ||
+    readPersistenceValue(userKey) ||
+    readPersistenceValue('BIP_last_user_accent') ||
     DEFAULT_ACCENT
   );
 }
@@ -40,11 +122,13 @@ export function saveUserAccent(user, accentName) {
   const normalized = accentName || DEFAULT_ACCENT;
   const userKey = getUserAccentStorageKey(user);
   if (normalized === DEFAULT_ACCENT) {
-    localStorage.removeItem(userKey);
-    localStorage.removeItem('BIP_last_user_accent');
+    removePersistenceValue(userKey);
+    removePersistenceValue('BIP_last_user_accent');
   } else {
-    localStorage.setItem(userKey, normalized);
-    localStorage.setItem('BIP_last_user_accent', normalized);
+    writePersistenceValue(userKey, normalized);
+    if (isLocalTestMode()) {
+      writePersistenceValue('BIP_last_user_accent', normalized);
+    }
   }
 }
 
@@ -61,7 +145,7 @@ function applyAccentToDom(accentName) {
 }
 
 function readRadioStation() {
-  const raw = localStorage.getItem('bip_header_radio_station');
+  const raw = readPersistenceValue('bip_header_radio_station');
   if (!raw) return null;
   try {
     return JSON.parse(raw);
@@ -71,6 +155,7 @@ function readRadioStation() {
 }
 
 export default function Layout({ children }) {
+  const localMode = isLocalTestMode();
   const auth = useAuth?.() || {};
   const user = auth.user ?? null;
   const logout = typeof auth.logout === 'function' ? auth.logout : () => {};
@@ -83,7 +168,9 @@ export default function Layout({ children }) {
   const isPublicOrAuthRoute =
     location.pathname === '/' || location.pathname === '/login';
 
-  const [theme, setTheme] = useState(() => localStorage.getItem('BIP_theme') || 'dark');
+  const [theme, setTheme] = useState(() =>
+    localMode ? readPersistenceValue('BIP_theme') || 'dark' : 'dark'
+  );
   const [accent, setAccent] = useState(() =>
     isAuthenticated ? getSavedUserAccent(user) : DEFAULT_ACCENT
   );
@@ -96,19 +183,116 @@ export default function Layout({ children }) {
   const accentDropdownRef = useRef(null);
   const userDropdownRef = useRef(null);
 
-  const [radioStation, setRadioStation] = useState(() => readRadioStation());
-  const [radioClosed, setRadioClosed] = useState(
-    () => localStorage.getItem('bip_header_radio_closed') === 'true'
+  const [radioStation, setRadioStation] = useState(() =>
+    localMode ? readRadioStation() : null
   );
-  const [radioPlaying, setRadioPlaying] = useState(
-    () => localStorage.getItem('bip_header_radio_playing') === 'true'
+  const [radioClosed, setRadioClosed] = useState(() =>
+    localMode ? readPersistenceValue('bip_header_radio_closed') === 'true' : true
+  );
+  const [radioPlaying, setRadioPlaying] = useState(() =>
+    localMode ? readPersistenceValue('bip_header_radio_playing') === 'true' : false
   );
 
   const audioRef = useRef(null);
 
+  const recordLayoutInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        path: location.pathname,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('layout_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('layout_interactions', JSON.stringify(next));
+        } catch {}
+        return;
+      }
+
+      fetch(buildApiUrl('/api/layout/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          event_type: eventType,
+          path: location.pathname,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode, location.pathname]
+  );
+
+  const syncLayoutPreferencesToNeon = useCallback(
+    (patch = {}) => {
+      if (localMode) return;
+      fetch(buildApiUrl('/api/preferences/layout'), {
+        method: 'PUT',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(patch),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  useEffect(() => {
+    if (localMode || !isAuthenticated) return;
+
+    fetch(buildApiUrl('/api/preferences/layout'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const pref = data.preferences || data;
+        if (pref.theme === 'dark' || pref.theme === 'light') {
+          setTheme(pref.theme);
+          writePersistenceValue('BIP_theme', pref.theme);
+        }
+        if (pref.accent) {
+          setAccent(pref.accent);
+          saveUserAccent(user, pref.accent);
+        }
+        if (pref.radioStation && typeof pref.radioStation === 'object') {
+          setRadioStation(pref.radioStation);
+          writePersistenceValue('bip_header_radio_station', JSON.stringify(pref.radioStation));
+          setRadioClosed(Boolean(pref.radioClosed));
+          setRadioPlaying(Boolean(pref.radioPlaying));
+        }
+      })
+      .catch(() => {});
+  }, [localMode, isAuthenticated, user]);
+
+  useEffect(() => {
+    const onDocClick = (e) => {
+      const targetEl = e.target.closest('button, a, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordLayoutInteraction('click', {
+        element_id: targetEl.id || '',
+        href: targetEl.getAttribute('href') || '',
+        label,
+      });
+    };
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
+  }, [recordLayoutInteraction]);
+
   const stopAndCloseRadio = useCallback(() => {
-    localStorage.setItem('bip_header_radio_closed', 'true');
-    localStorage.setItem('bip_header_radio_playing', 'false');
+    writePersistenceValue('bip_header_radio_closed', 'true');
+    writePersistenceValue('bip_header_radio_playing', 'false');
     setRadioClosed(true);
     setRadioPlaying(false);
 
@@ -142,12 +326,11 @@ export default function Layout({ children }) {
       setUnreadCount(0);
       return;
     }
-    const token =
-      localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
-    const headers = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
 
-    fetch('/api/notifications', { credentials: 'include', headers })
+    fetch(buildApiUrl('/api/notifications'), {
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
       .then((res) => (res.ok ? res.json() : []))
       .then((list) => {
         if (!Array.isArray(list)) return;
@@ -198,7 +381,7 @@ export default function Layout({ children }) {
 
   useEffect(() => {
     document.body.setAttribute('data-theme', theme);
-    localStorage.setItem('BIP_theme', theme);
+    writePersistenceValue('BIP_theme', theme);
   }, [theme]);
 
   useEffect(() => {
@@ -222,10 +405,18 @@ export default function Layout({ children }) {
   }, [accent, isAuthenticated, isPublicOrAuthRoute]);
 
   const syncRadioState = useCallback(() => {
-    setRadioStation(readRadioStation());
-    setRadioClosed(localStorage.getItem('bip_header_radio_closed') === 'true');
-    setRadioPlaying(localStorage.getItem('bip_header_radio_playing') === 'true');
-  }, []);
+    const nextStation = readRadioStation();
+    const nextClosed = readPersistenceValue('bip_header_radio_closed') === 'true';
+    const nextPlaying = readPersistenceValue('bip_header_radio_playing') === 'true';
+    setRadioStation(nextStation);
+    setRadioClosed(nextClosed);
+    setRadioPlaying(nextPlaying);
+    syncLayoutPreferencesToNeon({
+      radioStation: nextStation,
+      radioClosed: nextClosed,
+      radioPlaying: nextPlaying,
+    });
+  }, [syncLayoutPreferencesToNeon]);
 
   useEffect(() => {
     const handleRadioChange = () => syncRadioState();
@@ -262,7 +453,11 @@ export default function Layout({ children }) {
   }, [isAuthenticated, radioStation, radioClosed, radioPlaying]);
 
   const handleToggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(nextTheme);
+    writePersistenceValue('BIP_theme', nextTheme);
+    syncLayoutPreferencesToNeon({ theme: nextTheme });
+    recordLayoutInteraction('toggle_theme', { theme: nextTheme });
   };
 
   const handleSelectAccent = (e, themeName) => {
@@ -273,6 +468,8 @@ export default function Layout({ children }) {
       applyAccentToDom(themeName);
     }
     setAccentOpen(false);
+    syncLayoutPreferencesToNeon({ accent: themeName });
+    recordLayoutInteraction('select_accent_color', { accent: themeName });
   };
 
   const handleLogout = (e) => {
@@ -280,6 +477,7 @@ export default function Layout({ children }) {
     setUserOpen(false);
     stopAndCloseRadio();
     applyAccentToDom(DEFAULT_ACCENT);
+    recordLayoutInteraction('logout');
     logout();
     navigate('/login');
   };
@@ -289,20 +487,24 @@ export default function Layout({ children }) {
     e.stopPropagation();
 
     if (radioPlaying) {
-      localStorage.setItem('bip_header_radio_playing', 'false');
+      writePersistenceValue('bip_header_radio_playing', 'false');
       setRadioPlaying(false);
       audioRef.current?.pause();
+      syncLayoutPreferencesToNeon({ radioPlaying: false });
+      recordLayoutInteraction('pause_header_radio', { station: radioStation?.name || '' });
     } else {
-      localStorage.setItem('bip_header_radio_closed', 'false');
-      localStorage.setItem('bip_header_radio_playing', 'true');
+      writePersistenceValue('bip_header_radio_closed', 'false');
+      writePersistenceValue('bip_header_radio_playing', 'true');
       setRadioClosed(false);
       setRadioPlaying(true);
       if (radioStation?.stream && audioRef.current) {
-        if (audioRef.current.src !== radioStation.stream) {
+        if (audioEl.src !== radioStation.stream) {
           audioRef.current.src = radioStation.stream;
         }
         audioRef.current.play().catch(() => {});
       }
+      syncLayoutPreferencesToNeon({ radioClosed: false, radioPlaying: true });
+      recordLayoutInteraction('play_header_radio', { station: radioStation?.name || '' });
     }
   };
 
@@ -310,12 +512,14 @@ export default function Layout({ children }) {
     e.preventDefault();
     e.stopPropagation();
     stopAndCloseRadio();
+    syncLayoutPreferencesToNeon({ radioClosed: true, radioPlaying: false });
+    recordLayoutInteraction('close_header_radio', { station: radioStation?.name || '' });
   };
 
   const rawDisplayName =
     user?.name ||
     user?.username ||
-    localStorage.getItem('bip_user_name') ||
+    readPersistenceValue('bip_user_name') ||
     window.currentUserName ||
     (isAuthenticated ? 'Marcelo Stobbe' : 'User');
   const firstName =
@@ -326,7 +530,7 @@ export default function Layout({ children }) {
     user?.profile_photo ||
     user?.profilePhoto ||
     window.userProfilePhotoUrl ||
-    localStorage.getItem('bip_user_profile_photo') ||
+    readPersistenceValue('bip_user_profile_photo') ||
     null;
 
   const profilePhotoUrl = rawPhoto
@@ -696,7 +900,7 @@ export default function Layout({ children }) {
                                 className="bi bi-moon-stars"
                                 style={{ color: 'var(--accent-color)' }}
                               ></i>
-                              Sleep & Recovery
+                              Sleep &amp; Recovery
                             </Link>
                           </li>
                           <li>

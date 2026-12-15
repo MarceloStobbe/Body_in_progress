@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000/api').replace(
   /\/api\/?$/,
   ''
@@ -12,6 +13,75 @@ const DARK_INPUT_STYLE = {
   color: '#ffffff',
   borderColor: '#6c757d',
 };
+
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
+function getAuthHeaders(includeJson = false) {
+  const token =
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
 
 function normalizeBipUsername(value) {
   return String(value || '')
@@ -35,21 +105,24 @@ function formatDateInput(value) {
 
 function readUserScopedProfile(user) {
   const email = String(user?.email || '').trim().toLowerCase();
+  const localMode = isLocalTestMode();
   let scoped = {};
-
-  if (email) {
-    try {
-      scoped = JSON.parse(localStorage.getItem(`bip_profile_${email}`) || '{}');
-    } catch {
-      scoped = {};
-    }
-  }
-
   let globalProfile = {};
-  try {
-    globalProfile = JSON.parse(localStorage.getItem('bip_user_profile') || '{}') || {};
-  } catch {
-    globalProfile = {};
+
+  if (localMode) {
+    if (email) {
+      try {
+        scoped = JSON.parse(readPersistenceValue(`bip_profile_${email}`) || '{}');
+      } catch {
+        scoped = {};
+      }
+    }
+
+    try {
+      globalProfile = JSON.parse(readPersistenceValue('bip_user_profile') || '{}') || {};
+    } catch {
+      globalProfile = {};
+    }
   }
 
   const initialName = user?.name || scoped?.name || globalProfile?.name || '';
@@ -79,8 +152,8 @@ function readUserScopedProfile(user) {
     user?.profilePhoto,
     globalProfile?.profile_photo,
     globalProfile?.profilePhoto,
-    localStorage.getItem('bip_user_profile_photo') || '',
-    window?.userProfilePhotoUrl || '',
+    localMode ? readPersistenceValue('bip_user_profile_photo') || '' : '',
+    typeof window !== 'undefined' ? window?.userProfilePhotoUrl || '' : '',
   ].filter(Boolean);
 
   const dataUrlCandidate = candidates.find((p) => String(p).startsWith('data:'));
@@ -96,6 +169,7 @@ function readUserScopedProfile(user) {
 }
 
 export default function ProfilePage() {
+  const localMode = isLocalTestMode();
   const { user, login } = useAuth();
   const navigate = useNavigate();
 
@@ -141,6 +215,39 @@ export default function ProfilePage() {
   const isDraggingRef = useRef(false);
   const dragStartXRef = useRef(0);
   const dragStartYRef = useRef(0);
+
+  const recordProfileInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('profile_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('profile_interactions', JSON.stringify(next));
+        } catch {
+
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/profile/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
 
   useEffect(() => {
     const detectTheme = () => {
@@ -188,8 +295,27 @@ export default function ProfilePage() {
       attributeFilter: ['data-theme', 'class'],
     });
 
-    return () => observer.disconnect();
-  }, []);
+    const handleClick = (e) => {
+      const targetEl = e.target.closest('button, a, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordProfileInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+      });
+    };
+
+    document.addEventListener('click', handleClick);
+
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('click', handleClick);
+    };
+  }, [recordProfileInteraction]);
 
   useEffect(() => {
     const synced = readUserScopedProfile(user);
@@ -201,6 +327,35 @@ export default function ProfilePage() {
     }
     setHasNewImage(false);
   }, [user]);
+
+  useEffect(() => {
+    if (localMode) return;
+    const emailParam = user?.email ? `?email=${encodeURIComponent(user.email)}` : '';
+    fetch(buildApiUrl(`/api/profile${emailParam}`), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const p = data.profile || data.user || data;
+        if (p.name) setName(p.name);
+        const normalized = normalizeBipUsername(p.bip_username || p.bipUsername || '');
+        if (normalized) setBipUsername(normalized);
+        const formattedBirth = formatDateInput(p.birth_date || p.birthDate || '');
+        if (formattedBirth) setBirthDate(formattedBirth);
+        const photo = p.profile_photo || p.profilePhoto || '';
+        if (photo) {
+          setExistingPhoto(photo);
+          writePersistenceValue('bip_user_profile_photo', photo);
+          if (typeof window !== 'undefined') {
+            window.userProfilePhotoUrl = photo;
+          }
+        }
+      })
+      .catch(() => {});
+  }, [localMode, user?.email]);
 
   useEffect(() => {
     const normalized = normalizeBipUsername(bipUsername);
@@ -234,19 +389,12 @@ export default function ProfilePage() {
 
     const timer = setTimeout(async () => {
       try {
-        const token =
-          localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
-        const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-        if (token) {
-          headers.Authorization = `Bearer ${token}`;
-        }
-
         const res = await fetch(
-          `/api/profile/check-username?username=${encodeURIComponent(normalized)}`,
+          buildApiUrl(`/api/profile/check-username?username=${encodeURIComponent(normalized)}`),
           {
             method: 'GET',
             credentials: 'include',
-            headers,
+            headers: getAuthHeaders(false),
           }
         );
 
@@ -405,6 +553,11 @@ export default function ProfilePage() {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
+    recordProfileInteraction('select_profile_photo', {
+      file_name: file.name,
+      file_size: file.size,
+    });
+
     const reader = new FileReader();
     reader.onload = (event) => {
       const img = new Image();
@@ -517,7 +670,7 @@ export default function ProfilePage() {
       existingPhoto ||
       user?.profile_photo ||
       user?.profilePhoto ||
-      localStorage.getItem('bip_user_profile_photo') ||
+      readPersistenceValue('bip_user_profile_photo') ||
       '';
     const resolvedPhoto = resolvedPhotoValue || fallbackPhoto || '';
 
@@ -535,16 +688,18 @@ export default function ProfilePage() {
     if (typeof login === 'function') {
       login({ user: nextUser });
     } else {
-      localStorage.setItem('bip_user_profile', JSON.stringify(nextUser));
+      writePersistenceValue('bip_user_profile', JSON.stringify(nextUser));
     }
 
     if (email) {
-      localStorage.setItem(`bip_profile_${email}`, JSON.stringify(nextUser));
+      writePersistenceValue(`bip_profile_${email}`, JSON.stringify(nextUser));
     }
 
     if (resolvedPhoto) {
-      localStorage.setItem('bip_user_profile_photo', resolvedPhoto);
-      window.userProfilePhotoUrl = resolvedPhoto;
+      writePersistenceValue('bip_user_profile_photo', resolvedPhoto);
+      if (typeof window !== 'undefined') {
+        window.userProfilePhotoUrl = resolvedPhoto;
+      }
     }
 
     setExistingPhoto(resolvedPhoto);
@@ -581,6 +736,10 @@ export default function ProfilePage() {
     }
 
     setIsSaving(true);
+    recordProfileInteraction('save_profile_attempt', {
+      has_new_image: hasNewImage,
+      bip_username: normalizedHandle,
+    });
 
     try {
       const croppedBlob = await buildCroppedBlob();
@@ -598,10 +757,8 @@ export default function ProfilePage() {
         existingPhoto ||
         user?.profile_photo ||
         user?.profilePhoto ||
-        localStorage.getItem('bip_user_profile_photo') ||
+        readPersistenceValue('bip_user_profile_photo') ||
         '';
-      const token =
-        localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
       const formData = new FormData();
       formData.append('name', trimmedName);
       formData.append('bip_username', normalizedHandle);
@@ -620,21 +777,17 @@ export default function ProfilePage() {
         }
       }
 
-      const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-
-      const res = await fetch('/api/profile', {
+      const res = await fetch(buildApiUrl('/api/profile'), {
         method: 'POST',
         credentials: 'include',
-        headers,
+        headers: getAuthHeaders(false),
         body: formData,
       });
 
       const apiData = await res.json().catch(() => ({}));
 
       if (!res.ok) {
+        recordProfileInteraction('save_profile_failed', { status: res.status });
         setUsernameStatus('taken');
         setUsernameFeedback(
           'This username is already in use. You must select a unique username.'
@@ -666,6 +819,10 @@ export default function ProfilePage() {
         finalPhoto
       );
 
+      recordProfileInteraction('save_profile_success', {
+        bip_username: normalizedHandle,
+      });
+
       setHasNewImage(false);
       setStatusType('success');
       setStatusMessage(
@@ -674,6 +831,7 @@ export default function ProfilePage() {
       );
       navigate('/dashboard');
     } catch {
+      recordProfileInteraction('save_profile_error');
       setStatusType('danger');
       setStatusMessage('Unable to reach /api/profile right now.');
     } finally {
@@ -1005,7 +1163,10 @@ export default function ProfilePage() {
                 type="button"
                 className="btn px-4 py-2 fw-bold rounded-pill shadow-sm text-uppercase theme-outline-btn"
                 style={{ fontSize: '0.85rem', letterSpacing: '0.5px' }}
-                onClick={() => navigate('/dashboard')}
+                onClick={() => {
+                  recordProfileInteraction('cancel_profile_edit');
+                  navigate('/dashboard');
+                }}
               >
                 Cancel
               </button>

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+
 const TIME_OPTIONS_AM_PM = [
   '12:00 AM', '01:00 AM', '02:00 AM', '03:00 AM', '04:00 AM', '05:00 AM',
   '06:00 AM', '07:00 AM', '08:00 AM', '09:00 AM', '10:00 AM', '11:00 AM',
@@ -34,6 +36,87 @@ const SLEEP_HOUR_OPTIONS = Array.from({ length: 289 }, (_, i) => {
     label,
   };
 });
+
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
+function removePersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      memoryStore.delete(key);
+    }
+    return;
+  }
+  memoryStore.delete(key);
+}
+
+function getAuthHeaders(includeJson = true) {
+  const token =
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
 
 function formatHoursToDisplay(totalHours) {
   let hoursPart = Math.floor(totalHours);
@@ -78,8 +161,9 @@ function convertTo24Hour(timeStr) {
 }
 
 function readSleepHistory() {
+  if (!isLocalTestMode()) return [];
   try {
-    const parsed = JSON.parse(localStorage.getItem('sleep_metrics_history') || '[]');
+    const parsed = JSON.parse(readPersistenceValue('sleep_metrics_history') || '[]');
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -214,36 +298,39 @@ function AccentOptionPicker({
 }
 
 export default function SleepPage() {
+  const localMode = isLocalTestMode();
   const defaultHoursValue = SLEEP_HOUR_OPTIONS[96]?.value ?? 8;
 
-  const [isConfigured, setIsConfigured] = useState(
-    () => localStorage.getItem('sleep_configured') === 'true'
+  const [isConfigured, setIsConfigured] = useState(() =>
+    localMode ? readPersistenceValue('sleep_configured') === 'true' : false
   );
   const [hubOptIn, setHubOptIn] = useState(() => {
-    if (localStorage.getItem('sleep_configured') !== 'true') return false;
-    return localStorage.getItem('sleep_hub_optin') !== 'false';
+    if (!localMode) return false;
+    if (readPersistenceValue('sleep_configured') !== 'true') return false;
+    return readPersistenceValue('sleep_hub_optin') !== 'false';
   });
   const [hubContentOpen, setHubContentOpen] = useState(false);
 
   const [targetGoal, setTargetGoal] = useState(() => {
-    const saved = localStorage.getItem('sleep_target_goal');
+    if (!localMode) return defaultHoursValue;
+    const saved = readPersistenceValue('sleep_target_goal');
     return saved !== null && saved !== '' ? parseFloat(saved) : defaultHoursValue;
   });
-  const [checkinTime, setCheckinTime] = useState(
-    () => localStorage.getItem('sleep_checkin_time') || ''
+  const [checkinTime, setCheckinTime] = useState(() =>
+    localMode ? readPersistenceValue('sleep_checkin_time') || '' : ''
   );
 
   const [sleepLogHours, setSleepLogHours] = useState(defaultHoursValue);
   const [wakeStatusSelection, setWakeStatusSelection] = useState('Energized & Disposed');
 
   const [consumedToday, setConsumedToday] = useState(() =>
-    localStorage.getItem('sleep_consumed_today')
+    localMode ? readPersistenceValue('sleep_consumed_today') : null
   );
-  const [wakeStatusToday, setWakeStatusToday] = useState(
-    () => localStorage.getItem('wake_status_today') || 'Rested & Good'
+  const [wakeStatusToday, setWakeStatusToday] = useState(() =>
+    localMode ? readPersistenceValue('wake_status_today') || 'Rested & Good' : 'Rested & Good'
   );
   const [wakeQualityScore, setWakeQualityScore] = useState(() =>
-    parseInt(localStorage.getItem('wake_quality_score') || '85', 10)
+    localMode ? parseInt(readPersistenceValue('wake_quality_score') || '85', 10) : 85
   );
 
   const [editingSleep, setEditingSleep] = useState(false);
@@ -283,6 +370,130 @@ export default function SleepPage() {
     []
   );
 
+  const recordSleepInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('sleep_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('sleep_interactions', JSON.stringify(next));
+        } catch {
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/sleep/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  const syncSleepConfigToNeon = useCallback(
+    (cfg) => {
+      if (localMode) return;
+      fetch(buildApiUrl('/api/sleep/config'), {
+        method: 'PUT',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(cfg),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  const persistSleepEntryToNeon = useCallback(
+    (dateStr, hoursVal, statusVal, qualityVal, method = 'POST') => {
+      if (localMode) return;
+      const endpoint =
+        method === 'PUT'
+          ? buildApiUrl(`/api/sleep/logs/${encodeURIComponent(dateStr)}`)
+          : buildApiUrl('/api/sleep/logs');
+      fetch(endpoint, {
+        method,
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          date: dateStr,
+          hours: hoursVal,
+          status: statusVal,
+          quality: qualityVal,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  useEffect(() => {
+    if (localMode) return;
+
+    fetch(buildApiUrl('/api/sleep/config'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const cfg = data.config || data;
+        const configuredVal = Boolean(cfg.configured ?? cfg.sleep_configured);
+        const optInVal = Boolean(cfg.hubOptIn ?? cfg.sleep_hub_optin ?? configuredVal);
+        const goalVal = Number(cfg.targetGoal ?? cfg.sleep_target_goal);
+        const timeVal = String(cfg.checkinTime ?? cfg.sleep_checkin_time ?? '');
+
+        setIsConfigured(configuredVal);
+        setHubOptIn(optInVal);
+        if (!Number.isNaN(goalVal) && goalVal > 0) {
+          setTargetGoal(goalVal);
+        }
+        setCheckinTime(timeVal);
+      })
+      .catch(() => {});
+
+    fetch(buildApiUrl('/api/sleep/logs'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data) return;
+        const list = Array.isArray(data)
+          ? data
+          : Array.isArray(data.logs)
+          ? data.logs
+          : Array.isArray(data.history)
+          ? data.history
+          : [];
+        const sorted = [...list].sort((a, b) => new Date(a.date) - new Date(b.date));
+        setHistory(sorted);
+
+        const todayIso = getLocalIsoDate();
+        const todayEntry = sorted.find((item) => item.date === todayIso);
+        if (todayEntry) {
+          setConsumedToday(String(todayEntry.hours));
+          setWakeStatusToday(todayEntry.status || 'Rested & Good');
+          setWakeQualityScore(
+            todayEntry.quality ?? getQualityScoreFromStatus(todayEntry.status || 'Rested & Good')
+          );
+        }
+      })
+      .catch(() => {});
+  }, [localMode]);
+
   const openAlertModal = useCallback((title, message) => {
     setModalMode('alert');
     setModalTitle(title);
@@ -320,32 +531,42 @@ export default function SleepPage() {
     }
   };
 
-  const upsertSleepHistoryEntry = useCallback((dateStr, hoursVal, statusVal, qualityVal) => {
-    setHistory((prev) => {
-      const next = [...prev];
-      const idx = next.findIndex((item) => item.date === dateStr);
-      const entry = {
-        date: dateStr,
-        hours: hoursVal,
-        status: statusVal,
-        quality: qualityVal,
-      };
-      if (idx >= 0) {
-        next[idx] = entry;
-      } else {
-        next.push(entry);
-      }
-      next.sort((a, b) => new Date(a.date) - new Date(b.date));
-      localStorage.setItem('sleep_metrics_history', JSON.stringify(next));
-      return next;
-    });
-  }, []);
+  const upsertSleepHistoryEntry = useCallback(
+    (dateStr, hoursVal, statusVal, qualityVal) => {
+      setHistory((prev) => {
+        const next = [...prev];
+        const idx = next.findIndex((item) => item.date === dateStr);
+        const entry = {
+          date: dateStr,
+          hours: hoursVal,
+          status: statusVal,
+          quality: qualityVal,
+        };
+        if (idx >= 0) {
+          next[idx] = entry;
+        } else {
+          next.push(entry);
+        }
+        next.sort((a, b) => new Date(a.date) - new Date(b.date));
+        if (localMode) {
+          writePersistenceValue('sleep_metrics_history', JSON.stringify(next));
+        }
+        return next;
+      });
+    },
+    [localMode]
+  );
 
   const checkSleepReminders = useCallback(() => {
-    if (localStorage.getItem('sleep_configured') !== 'true') return;
+    const isCfg = localMode ? readPersistenceValue('sleep_configured') === 'true' : isConfigured;
+    if (!isCfg) return;
 
-    const savedCheckin = localStorage.getItem('sleep_checkin_time');
-    const triggeredToday = localStorage.getItem('sleep_checkin_triggered_today');
+    const savedCheckin = localMode
+      ? readPersistenceValue('sleep_checkin_time')
+      : checkinTime;
+    const triggeredToday = localMode
+      ? readPersistenceValue('sleep_checkin_triggered_today')
+      : readPersistenceValue('sleep_checkin_triggered_today');
 
     if (savedCheckin && savedCheckin !== '' && triggeredToday !== 'true') {
       const now = new Date();
@@ -356,31 +577,34 @@ export default function SleepPage() {
       if (!Number.isNaN(targetH) && !Number.isNaN(targetM)) {
         const targetMinutesTotal = targetH * 60 + targetM;
         if (currentMinutesTotal >= targetMinutesTotal) {
-          localStorage.setItem('sleep_checkin_triggered_today', 'true');
+          writePersistenceValue('sleep_checkin_triggered_today', 'true');
           openCheckinModal();
         }
       }
     }
-  }, [openCheckinModal]);
+  }, [localMode, isConfigured, checkinTime, openCheckinModal]);
 
   useEffect(() => {
-    if (window.Notification && Notification.permission !== 'granted') {
+    if (typeof window !== 'undefined' && window.Notification && Notification.permission !== 'granted') {
       Notification.requestPermission().catch(() => {});
     }
 
     const todayStr = new Date().toDateString();
-    const lastLogDate = localStorage.getItem('sleep_last_log_date');
+    const lastLogDate = readPersistenceValue('sleep_last_log_date');
     if (lastLogDate && lastLogDate !== todayStr) {
-      localStorage.removeItem('sleep_consumed_today');
-      localStorage.removeItem('wake_status_today');
-      localStorage.removeItem('wake_quality_score');
-      localStorage.removeItem('sleep_checkin_triggered_today');
+      if (localMode) {
+        removePersistenceValue('sleep_consumed_today');
+        removePersistenceValue('wake_status_today');
+        removePersistenceValue('wake_quality_score');
+      }
+      removePersistenceValue('sleep_checkin_triggered_today');
       setConsumedToday(null);
+      recordSleepInteraction('new_day_reset', { date: todayStr });
     }
-    localStorage.setItem('sleep_last_log_date', todayStr);
+    writePersistenceValue('sleep_last_log_date', todayStr);
 
-    if (localStorage.getItem('sleep_configured') !== 'true') {
-      localStorage.setItem('sleep_hub_optin', 'false');
+    if (localMode && readPersistenceValue('sleep_configured') !== 'true') {
+      writePersistenceValue('sleep_hub_optin', 'false');
     }
 
     checkSleepReminders();
@@ -395,14 +619,30 @@ export default function SleepPage() {
       }
     };
 
+    const handleClick = (e) => {
+      const targetEl = e.target.closest('button, a, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordSleepInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+      });
+    };
+
     measureSvgs();
     window.addEventListener('resize', measureSvgs);
+    document.addEventListener('click', handleClick);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener('resize', measureSvgs);
+      document.removeEventListener('click', handleClick);
     };
-  }, [checkSleepReminders]);
+  }, [checkSleepReminders, localMode, recordSleepInteraction]);
 
   useEffect(() => {
     if (sleepTrendSvgRef.current && sleepTrendSvgRef.current.clientWidth > 0) {
@@ -415,14 +655,22 @@ export default function SleepPage() {
 
   const handleToggleHubCheckbox = (checked) => {
     setHubOptIn(checked);
-    localStorage.setItem('sleep_hub_optin', String(checked));
+    writePersistenceValue('sleep_hub_optin', String(checked));
     setHubContentOpen(checked);
+    syncSleepConfigToNeon({
+      configured: isConfigured,
+      hubOptIn: checked,
+      targetGoal,
+      checkinTime,
+    });
+    recordSleepInteraction('toggle_sleep_hub', { enabled: checked });
   };
 
   const handleOpenConfigurationHub = () => {
     setHubOptIn(true);
-    localStorage.setItem('sleep_hub_optin', 'true');
+    writePersistenceValue('sleep_hub_optin', 'true');
     setHubContentOpen(true);
+    recordSleepInteraction('open_sleep_configuration');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -433,15 +681,26 @@ export default function SleepPage() {
     }
 
     const numericGoal = parseFloat(targetGoal);
-    localStorage.setItem('sleep_target_goal', String(numericGoal));
-    localStorage.setItem('sleep_checkin_time', checkinTime || '');
-    localStorage.setItem('sleep_configured', 'true');
-    localStorage.setItem('sleep_hub_optin', 'true');
+    writePersistenceValue('sleep_target_goal', String(numericGoal));
+    writePersistenceValue('sleep_checkin_time', checkinTime || '');
+    writePersistenceValue('sleep_configured', 'true');
+    writePersistenceValue('sleep_hub_optin', 'true');
 
     setTargetGoal(numericGoal);
     setIsConfigured(true);
     setHubOptIn(true);
     setHubContentOpen(false);
+
+    syncSleepConfigToNeon({
+      configured: true,
+      hubOptIn: true,
+      targetGoal: numericGoal,
+      checkinTime: checkinTime || '',
+    });
+    recordSleepInteraction('save_sleep_configuration', {
+      target_goal: numericGoal,
+      checkin_time: checkinTime || '',
+    });
   };
 
   const handleLogSleepIntake = () => {
@@ -455,14 +714,22 @@ export default function SleepPage() {
     const todayIso = getLocalIsoDate();
 
     upsertSleepHistoryEntry(todayIso, hoursVal, wakeStatusSelection, qualityScore);
-    localStorage.setItem('sleep_consumed_today', String(hoursVal));
-    localStorage.setItem('wake_status_today', wakeStatusSelection);
-    localStorage.setItem('wake_quality_score', String(qualityScore));
-    localStorage.setItem('sleep_last_log_date', new Date().toDateString());
+    writePersistenceValue('sleep_consumed_today', String(hoursVal));
+    writePersistenceValue('wake_status_today', wakeStatusSelection);
+    writePersistenceValue('wake_quality_score', String(qualityScore));
+    writePersistenceValue('sleep_last_log_date', new Date().toDateString());
 
     setConsumedToday(String(hoursVal));
     setWakeStatusToday(wakeStatusSelection);
     setWakeQualityScore(qualityScore);
+
+    persistSleepEntryToNeon(todayIso, hoursVal, wakeStatusSelection, qualityScore, 'POST');
+    recordSleepInteraction('log_sleep_intake', {
+      date: todayIso,
+      hours: hoursVal,
+      status: wakeStatusSelection,
+      quality: qualityScore,
+    });
   };
 
   const handleEnableEditSleep = () => {
@@ -483,7 +750,7 @@ export default function SleepPage() {
     }
 
     const todayIso = getLocalIsoDate();
-    localStorage.setItem('sleep_consumed_today', String(newSlept));
+    writePersistenceValue('sleep_consumed_today', String(newSlept));
     setConsumedToday(String(newSlept));
     setEditingSleep(false);
 
@@ -491,6 +758,9 @@ export default function SleepPage() {
     const statusToUse = existing ? existing.status : wakeStatusToday;
     const qualityToUse = existing ? existing.quality : wakeQualityScore;
     upsertSleepHistoryEntry(todayIso, newSlept, statusToUse, qualityToUse);
+
+    persistSleepEntryToNeon(todayIso, newSlept, statusToUse, qualityToUse, 'PUT');
+    recordSleepInteraction('edit_today_sleep', { date: todayIso, hours: newSlept });
   };
 
   const handleEnableEditStatus = () => {
@@ -502,8 +772,8 @@ export default function SleepPage() {
     const qualityScore = getQualityScoreFromStatus(editStatusSelection);
     const todayIso = getLocalIsoDate();
 
-    localStorage.setItem('wake_status_today', editStatusSelection);
-    localStorage.setItem('wake_quality_score', String(qualityScore));
+    writePersistenceValue('wake_status_today', editStatusSelection);
+    writePersistenceValue('wake_quality_score', String(qualityScore));
     setWakeStatusToday(editStatusSelection);
     setWakeQualityScore(qualityScore);
     setEditingStatus(false);
@@ -516,6 +786,12 @@ export default function SleepPage() {
       : 8.0;
 
     upsertSleepHistoryEntry(todayIso, hoursToUse, editStatusSelection, qualityScore);
+    persistSleepEntryToNeon(todayIso, hoursToUse, editStatusSelection, qualityScore, 'PUT');
+    recordSleepInteraction('edit_today_wake_status', {
+      date: todayIso,
+      status: editStatusSelection,
+      quality: qualityScore,
+    });
   };
 
   const handleSubmitModalCheckin = () => {
@@ -529,15 +805,22 @@ export default function SleepPage() {
     const todayIso = getLocalIsoDate();
 
     upsertSleepHistoryEntry(todayIso, hoursVal, modalCheckStatus, qualityScore);
-    localStorage.setItem('sleep_consumed_today', String(hoursVal));
-    localStorage.setItem('wake_status_today', modalCheckStatus);
-    localStorage.setItem('wake_quality_score', String(qualityScore));
-    localStorage.setItem('sleep_last_log_date', new Date().toDateString());
+    writePersistenceValue('sleep_consumed_today', String(hoursVal));
+    writePersistenceValue('wake_status_today', modalCheckStatus);
+    writePersistenceValue('wake_quality_score', String(qualityScore));
+    writePersistenceValue('sleep_last_log_date', new Date().toDateString());
 
     setConsumedToday(String(hoursVal));
     setWakeStatusToday(modalCheckStatus);
     setWakeQualityScore(qualityScore);
     closeCustomModal();
+
+    persistSleepEntryToNeon(todayIso, hoursVal, modalCheckStatus, qualityScore, 'POST');
+    recordSleepInteraction('submit_modal_checkin', {
+      date: todayIso,
+      hours: hoursVal,
+      status: modalCheckStatus,
+    });
   };
 
   const handleSaveNewPastSleepLog = () => {
@@ -564,13 +847,20 @@ export default function SleepPage() {
 
     const todayIso = getLocalIsoDate();
     if (pastDate === todayIso) {
-      localStorage.setItem('sleep_consumed_today', String(hoursVal));
-      localStorage.setItem('wake_status_today', pastStatus);
-      localStorage.setItem('wake_quality_score', String(qualityScore));
+      writePersistenceValue('sleep_consumed_today', String(hoursVal));
+      writePersistenceValue('wake_status_today', pastStatus);
+      writePersistenceValue('wake_quality_score', String(qualityScore));
       setConsumedToday(String(hoursVal));
       setWakeStatusToday(pastStatus);
       setWakeQualityScore(qualityScore);
     }
+
+    persistSleepEntryToNeon(pastDate, hoursVal, pastStatus, qualityScore, 'POST');
+    recordSleepInteraction('add_past_sleep_log', {
+      date: pastDate,
+      hours: hoursVal,
+      status: pastStatus,
+    });
 
     setAddPastFormOpen(false);
   };
@@ -596,13 +886,20 @@ export default function SleepPage() {
 
     const todayIso = getLocalIsoDate();
     if (dateStr === todayIso) {
-      localStorage.setItem('sleep_consumed_today', String(newHours));
-      localStorage.setItem('wake_status_today', inlineStatus);
-      localStorage.setItem('wake_quality_score', String(qualityScore));
+      writePersistenceValue('sleep_consumed_today', String(newHours));
+      writePersistenceValue('wake_status_today', inlineStatus);
+      writePersistenceValue('wake_quality_score', String(qualityScore));
       setConsumedToday(String(newHours));
       setWakeStatusToday(inlineStatus);
       setWakeQualityScore(qualityScore);
     }
+
+    persistSleepEntryToNeon(dateStr, newHours, inlineStatus, qualityScore, 'PUT');
+    recordSleepInteraction('edit_history_sleep_log', {
+      date: dateStr,
+      hours: newHours,
+      status: inlineStatus,
+    });
 
     setExpandedLogDate(null);
   };
@@ -613,17 +910,29 @@ export default function SleepPage() {
 
     setHistory((prev) => {
       const next = prev.filter((item) => item.date !== targetDate);
-      localStorage.setItem('sleep_metrics_history', JSON.stringify(next));
+      if (localMode) {
+        writePersistenceValue('sleep_metrics_history', JSON.stringify(next));
+      }
       return next;
     });
 
     const todayIso = getLocalIsoDate();
     if (targetDate === todayIso) {
-      localStorage.removeItem('sleep_consumed_today');
-      localStorage.removeItem('wake_status_today');
-      localStorage.removeItem('wake_quality_score');
+      removePersistenceValue('sleep_consumed_today');
+      removePersistenceValue('wake_status_today');
+      removePersistenceValue('wake_quality_score');
       setConsumedToday(null);
     }
+
+    if (!localMode) {
+      fetch(buildApiUrl(`/api/sleep/logs/${encodeURIComponent(targetDate)}`), {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(false),
+      }).catch(() => {});
+    }
+
+    recordSleepInteraction('delete_sleep_log', { date: targetDate });
 
     if (expandedLogDate === targetDate) {
       setExpandedLogDate(null);

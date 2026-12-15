@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+
 const BODY_METRICS_KEYS = [
   'Weight',
   'Height',
@@ -41,6 +43,75 @@ const LEGS_OPTIONS = [
   { value: 'LeftCalf', label: 'Left Calf' },
 ];
 
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
+function getAuthHeaders(includeJson = true) {
+  const token =
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 function createEmptyFormState(latestWeight = '', latestHeight = '') {
   return {
     Weight: latestWeight !== '' && latestWeight > 0 ? String(latestWeight) : '',
@@ -62,8 +133,9 @@ function createEmptyFormState(latestWeight = '', latestHeight = '') {
 }
 
 function safeParseJson(key, fallback) {
+  if (!isLocalTestMode()) return fallback;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = readPersistenceValue(key);
     return raw ? JSON.parse(raw) : fallback;
   } catch {
     return fallback;
@@ -260,15 +332,17 @@ function AccentOptionPicker({
 }
 
 export default function BodyPage() {
+  const localMode = isLocalTestMode();
   const initialHistory = useMemo(() => safeParseJson('body_metrics_history', []), []);
   const initialWH = useMemo(() => getLatestWeightAndHeight(initialHistory), [initialHistory]);
 
-  const [isConfigured, setIsConfigured] = useState(
-    () => localStorage.getItem('body_configured') === 'true'
+  const [isConfigured, setIsConfigured] = useState(() =>
+    localMode ? readPersistenceValue('body_configured') === 'true' : false
   );
   const [hubOptIn, setHubOptIn] = useState(() => {
-    if (localStorage.getItem('body_configured') !== 'true') return false;
-    return localStorage.getItem('body_hub_optin') !== 'false';
+    if (!localMode) return false;
+    if (readPersistenceValue('body_configured') !== 'true') return false;
+    return readPersistenceValue('body_hub_optin') !== 'false';
   });
   const [configOpen, setConfigOpen] = useState(false);
 
@@ -301,19 +375,118 @@ export default function BodyPage() {
 
   const bipModalRef = useRef(null);
 
+  const recordBodyInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('body_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('body_interactions', JSON.stringify(next));
+        } catch {
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/body/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  const persistBodyStateToNeon = useCallback(
+    (payload) => {
+      if (localMode) return;
+      fetch(buildApiUrl('/api/body/state'), {
+        method: 'PUT',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  useEffect(() => {
+    if (localMode) {
+      const configured = readPersistenceValue('body_configured') === 'true';
+      const optedIn = readPersistenceValue('body_hub_optin') === 'true';
+      if (!configured && !optedIn) {
+        writePersistenceValue('body_hub_optin', 'false');
+      }
+      return;
+    }
+
+    fetch(buildApiUrl('/api/body/state'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const resolved = data.state || data;
+        const serverHistory = Array.isArray(resolved.history)
+          ? resolved.history
+          : Array.isArray(data.history)
+          ? data.history
+          : null;
+        if (serverHistory) {
+          const sorted = [...serverHistory].sort(
+            (a, b) => new Date(a.date) - new Date(b.date)
+          );
+          setHistory(sorted);
+        }
+        if (typeof resolved.isConfigured === 'boolean') {
+          setIsConfigured(resolved.isConfigured);
+        }
+        if (typeof resolved.hubOptIn === 'boolean') {
+          setHubOptIn(resolved.hubOptIn);
+        }
+        if (resolved.trunkMetric) setTrunkMetric(resolved.trunkMetric);
+        if (resolved.armsMetric) setArmsMetric(resolved.armsMetric);
+        if (resolved.legsMetric) setLegsMetric(resolved.legsMetric);
+      })
+      .catch(() => {});
+  }, [localMode]);
+
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
 
-  useEffect(() => {
-    const configured = localStorage.getItem('body_configured') === 'true';
-    const optedIn = localStorage.getItem('body_hub_optin') === 'true';
-    if (!configured && !optedIn) {
-      localStorage.setItem('body_hub_optin', 'false');
-    }
-  }, []);
+    const onClick = (e) => {
+      const targetEl = e.target.closest('button, a, [role="button"], input[type="checkbox"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordBodyInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+      });
+    };
+
+    document.addEventListener('click', onClick);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('click', onClick);
+    };
+  }, [recordBodyInteraction]);
 
   const showBipModal = useCallback((title, message, deleteDate = null) => {
     setModalTitle(title);
@@ -333,15 +506,24 @@ export default function BodyPage() {
 
   const handleToggleHubOptIn = (checked) => {
     setHubOptIn(checked);
-    localStorage.setItem('body_hub_optin', String(checked));
     setConfigOpen(checked);
+    recordBodyInteraction('toggle_hub_opt_in', { enabled: checked });
 
     if (!checked) {
-      localStorage.setItem('body_configured', 'false');
       setIsConfigured(false);
       setHistoryListOpen(false);
       setAddLogFormOpen(false);
       setEditingDate(null);
+      if (localMode) {
+        writePersistenceValue('body_hub_optin', 'false');
+        writePersistenceValue('body_configured', 'false');
+      } else {
+        persistBodyStateToNeon({
+          hubOptIn: false,
+          isConfigured: false,
+          history,
+        });
+      }
     } else {
       const { weight, height } = getLatestWeightAndHeight(history);
       setConfigForm((prev) => ({
@@ -349,6 +531,15 @@ export default function BodyPage() {
         Weight: prev.Weight || (weight !== '' ? String(weight) : ''),
         Height: prev.Height || (height !== '' ? String(height) : ''),
       }));
+      if (localMode) {
+        writePersistenceValue('body_hub_optin', 'true');
+      } else {
+        persistBodyStateToNeon({
+          hubOptIn: true,
+          isConfigured,
+          history,
+        });
+      }
     }
   };
 
@@ -371,7 +562,10 @@ export default function BodyPage() {
     setIsConfigured(false);
     setHubOptIn(true);
     setConfigOpen(true);
-    localStorage.setItem('body_hub_optin', 'true');
+    recordBodyInteraction('open_configuration_hub');
+    if (localMode) {
+      writePersistenceValue('body_hub_optin', 'true');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -431,10 +625,28 @@ export default function BodyPage() {
 
     nextHistory.sort((a, b) => new Date(a.date) - new Date(b.date));
 
-    localStorage.setItem('body_metrics_history', JSON.stringify(nextHistory));
-    localStorage.setItem('body_configured', 'true');
-    localStorage.setItem('body_hub_optin', 'true');
+    if (localMode) {
+      writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
+      writePersistenceValue('body_configured', 'true');
+      writePersistenceValue('body_hub_optin', 'true');
+    } else {
+      persistBodyStateToNeon({
+        history: nextHistory,
+        isConfigured: true,
+        hubOptIn: true,
+        trunkMetric,
+        armsMetric,
+        legsMetric,
+      });
+      fetch(buildApiUrl('/api/body/logs'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(entry),
+      }).catch(() => {});
+    }
 
+    recordBodyInteraction('save_body_configuration', { date: todayDate, weight: finalWeight });
     setHistory(nextHistory);
     setIsConfigured(true);
     setHubOptIn(true);
@@ -449,6 +661,7 @@ export default function BodyPage() {
         setNewLogDate(new Date().toISOString().split('T')[0]);
         setNewLogForm(createEmptyFormState(weight, height));
       }
+      recordBodyInteraction('toggle_add_past_log', { open: next });
       return next;
     });
     setEditingDate(null);
@@ -510,7 +723,26 @@ export default function BodyPage() {
       (a, b) => new Date(a.date) - new Date(b.date)
     );
 
-    localStorage.setItem('body_metrics_history', JSON.stringify(nextHistory));
+    if (localMode) {
+      writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
+    } else {
+      persistBodyStateToNeon({
+        history: nextHistory,
+        isConfigured: true,
+        hubOptIn: true,
+        trunkMetric,
+        armsMetric,
+        legsMetric,
+      });
+      fetch(buildApiUrl('/api/body/logs'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(entry),
+      }).catch(() => {});
+    }
+
+    recordBodyInteraction('create_body_log', { date: newLogDate, weight: finalWeight });
     setHistory(nextHistory);
     setAddLogFormOpen(false);
   };
@@ -536,14 +768,14 @@ export default function BodyPage() {
     });
     setEditForm(nextEditForm);
     setEditingDate(dateStr);
+    recordBodyInteraction('open_edit_body_log', { date: dateStr });
   };
 
   const handleSaveInlineLogEntry = (dateStr) => {
     const idx = history.findIndex((item) => item.date === dateStr);
     if (idx < 0) return;
 
-    const nextHistory = [...history];
-    nextHistory[idx] = {
+    const updatedEntry = {
       date: dateStr,
       Weight: parseFloat(editForm.Weight) || 0,
       Height: parseFloat(editForm.Height) || 0,
@@ -562,17 +794,59 @@ export default function BodyPage() {
       LeftCalf: parseFloat(editForm.LeftCalf) || 0,
     };
 
-    localStorage.setItem('body_metrics_history', JSON.stringify(nextHistory));
+    const nextHistory = [...history];
+    nextHistory[idx] = updatedEntry;
+
+    if (localMode) {
+      writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
+    } else {
+      persistBodyStateToNeon({
+        history: nextHistory,
+        isConfigured: true,
+        hubOptIn: true,
+        trunkMetric,
+        armsMetric,
+        legsMetric,
+      });
+      fetch(buildApiUrl(`/api/body/logs/${encodeURIComponent(dateStr)}`), {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(updatedEntry),
+      }).catch(() => {});
+    }
+
+    recordBodyInteraction('update_body_log', { date: dateStr });
     setHistory(nextHistory);
     setEditingDate(null);
   };
 
   const handleConfirmDeleteLog = () => {
     if (!pendingDeleteDate) return;
-    const nextHistory = history.filter((item) => item.date !== pendingDeleteDate);
-    localStorage.setItem('body_metrics_history', JSON.stringify(nextHistory));
+    const targetDate = pendingDeleteDate;
+    const nextHistory = history.filter((item) => item.date !== targetDate);
+
+    if (localMode) {
+      writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
+    } else {
+      persistBodyStateToNeon({
+        history: nextHistory,
+        isConfigured: true,
+        hubOptIn: true,
+        trunkMetric,
+        armsMetric,
+        legsMetric,
+      });
+      fetch(buildApiUrl(`/api/body/logs/${encodeURIComponent(targetDate)}`), {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+      }).catch(() => {});
+    }
+
+    recordBodyInteraction('delete_body_log', { date: targetDate });
     setHistory(nextHistory);
-    if (editingDate === pendingDeleteDate) {
+    if (editingDate === targetDate) {
       setEditingDate(null);
     }
     setPendingDeleteDate(null);
@@ -1141,7 +1415,20 @@ export default function BodyPage() {
                     id="trunkFilterSelect"
                     options={TRUNK_OPTIONS}
                     value={trunkMetric}
-                    onChange={setTrunkMetric}
+                    onChange={(val) => {
+                      setTrunkMetric(val);
+                      recordBodyInteraction('change_trunk_metric', { metric: val });
+                      if (!localMode) {
+                        persistBodyStateToNeon({
+                          history,
+                          isConfigured,
+                          hubOptIn,
+                          trunkMetric: val,
+                          armsMetric,
+                          legsMetric,
+                        });
+                      }
+                    }}
                     compact
                   />
                 </div>
@@ -1188,7 +1475,20 @@ export default function BodyPage() {
                     id="armsFilterSelect"
                     options={ARMS_OPTIONS}
                     value={armsMetric}
-                    onChange={setArmsMetric}
+                    onChange={(val) => {
+                      setArmsMetric(val);
+                      recordBodyInteraction('change_arms_metric', { metric: val });
+                      if (!localMode) {
+                        persistBodyStateToNeon({
+                          history,
+                          isConfigured,
+                          hubOptIn,
+                          trunkMetric,
+                          armsMetric: val,
+                          legsMetric,
+                        });
+                      }
+                    }}
                     compact
                   />
                 </div>
@@ -1238,7 +1538,20 @@ export default function BodyPage() {
                     id="legsFilterSelect"
                     options={LEGS_OPTIONS}
                     value={legsMetric}
-                    onChange={setLegsMetric}
+                    onChange={(val) => {
+                      setLegsMetric(val);
+                      recordBodyInteraction('change_legs_metric', { metric: val });
+                      if (!localMode) {
+                        persistBodyStateToNeon({
+                          history,
+                          isConfigured,
+                          hubOptIn,
+                          trunkMetric,
+                          armsMetric,
+                          legsMetric: val,
+                        });
+                      }
+                    }}
                     compact
                   />
                 </div>
@@ -1288,9 +1601,11 @@ export default function BodyPage() {
                   type="button"
                   className="btn btn-sm btn-outline-secondary px-3 rounded-pill"
                   onClick={() => {
-                    setHistoryListOpen((prev) => !prev);
+                    const nextOpen = !historyListOpen;
+                    setHistoryListOpen(nextOpen);
                     setEditingDate(null);
                     setAddLogFormOpen(false);
+                    recordBodyInteraction('toggle_history_logs', { open: nextOpen });
                   }}
                   style={{
                     borderColor: 'rgba(255,255,255,0.2)',

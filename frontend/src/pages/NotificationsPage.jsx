@@ -1,9 +1,67 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
 function getAuthHeaders() {
   const token =
-    localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
   const headers = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
@@ -15,14 +73,19 @@ function getAuthHeaders() {
 }
 
 function isLightThemeActive() {
+  if (typeof document === 'undefined') return false;
   const bodyTheme = (document.body.getAttribute('data-theme') || '').toLowerCase();
   if (bodyTheme === 'light') return true;
   if (bodyTheme === 'dark') return false;
 
+  if (!isLocalTestMode()) {
+    return document.body.classList.contains('light-mode');
+  }
+
   const storedTheme = (
-    localStorage.getItem('BIP_theme') ||
-    localStorage.getItem('bip_theme') ||
-    localStorage.getItem('theme') ||
+    readPersistenceValue('BIP_theme') ||
+    readPersistenceValue('bip_theme') ||
+    readPersistenceValue('theme') ||
     'dark'
   ).toLowerCase();
 
@@ -30,6 +93,7 @@ function isLightThemeActive() {
 }
 
 export default function NotificationsPage() {
+  const localMode = isLocalTestMode();
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
 
@@ -53,6 +117,38 @@ export default function NotificationsPage() {
   const [feedbackBanner, setFeedbackBanner] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
 
+  const recordNotificationInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('notifications_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('notifications_interactions', JSON.stringify(next));
+        } catch {
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/notifications/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
   useEffect(() => {
     const syncTheme = () => setIsLightMode(isLightThemeActive());
     syncTheme();
@@ -66,13 +162,41 @@ export default function NotificationsPage() {
       attributes: true,
       attributeFilter: ['data-theme', 'class'],
     });
-    window.addEventListener('storage', syncTheme);
+
+    const handleStorage = (event) => {
+      if (!localMode) return;
+      if (
+        event.key === 'BIP_theme' ||
+        event.key === 'bip_theme' ||
+        event.key === 'theme'
+      ) {
+        syncTheme();
+      }
+    };
+
+    const handleClick = (e) => {
+      const targetEl = e.target.closest('button, a, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordNotificationInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+      });
+    };
+
+    window.addEventListener('storage', handleStorage);
+    document.addEventListener('click', handleClick);
 
     return () => {
       observer.disconnect();
-      window.removeEventListener('storage', syncTheme);
+      window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('click', handleClick);
     };
-  }, []);
+  }, [localMode, recordNotificationInteraction]);
 
   const palette = useMemo(() => {
     if (isLightMode) {
@@ -118,28 +242,46 @@ export default function NotificationsPage() {
 
     const headers = getAuthHeaders();
     try {
-      const notifRes = await fetch('/api/notifications', { credentials: 'include', headers });
+      const notifRes = await fetch(buildApiUrl('/api/notifications'), {
+        credentials: 'include',
+        headers,
+      });
       if (notifRes.ok) {
         const data = await notifRes.json();
-        setNotifications(Array.isArray(data) ? data : []);
+        const list = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.notifications)
+          ? data.notifications
+          : [];
+        setNotifications(list);
       } else {
         setNotifications([]);
       }
 
       if (isAdmin) {
         const [repRes, usrRes] = await Promise.all([
-          fetch('/api/admin/reports', { credentials: 'include', headers }),
-          fetch('/api/admin/users', { credentials: 'include', headers }),
+          fetch(buildApiUrl('/api/admin/reports'), { credentials: 'include', headers }),
+          fetch(buildApiUrl('/api/admin/users'), { credentials: 'include', headers }),
         ]);
         if (repRes.ok) {
           const repData = await repRes.json();
-          setReports(Array.isArray(repData) ? repData : []);
+          const repList = Array.isArray(repData)
+            ? repData
+            : Array.isArray(repData?.reports)
+            ? repData.reports
+            : [];
+          setReports(repList);
         } else {
           setReports([]);
         }
         if (usrRes.ok) {
           const usrData = await usrRes.json();
-          setUsers(Array.isArray(usrData) ? usrData : []);
+          const usrList = Array.isArray(usrData)
+            ? usrData
+            : Array.isArray(usrData?.users)
+            ? usrData.users
+            : [];
+          setUsers(usrList);
         } else {
           setUsers([]);
         }
@@ -192,7 +334,7 @@ export default function NotificationsPage() {
     if (!message.trim()) return;
 
     try {
-      const res = await fetch('/api/notifications', {
+      const res = await fetch(buildApiUrl('/api/notifications'), {
         method: 'POST',
         credentials: 'include',
         headers: getAuthHeaders(),
@@ -204,6 +346,7 @@ export default function NotificationsPage() {
       });
 
       if (res.ok) {
+        recordNotificationInteraction('send_notification', { category });
         setSubject('');
         setMessage('');
         setFeedbackBanner('Message sent.');
@@ -229,7 +372,9 @@ export default function NotificationsPage() {
         ? notif.recipient_id
         : notif.sender_id;
 
-    const endpoint = isAdmin ? '/api/admin/notifications/reply' : '/api/notifications';
+    const endpoint = isAdmin
+      ? buildApiUrl('/api/admin/notifications/reply')
+      : buildApiUrl('/api/notifications');
     const payload = isAdmin
       ? {
           recipient_id: targetRecipientId,
@@ -253,6 +398,7 @@ export default function NotificationsPage() {
       });
 
       if (res.ok) {
+        recordNotificationInteraction('reply_notification', { notification_id: notif.id });
         setReplyDrafts((prev) => ({ ...prev, [notif.id]: '' }));
         setFeedbackBanner('Reply sent.');
         loadData();
@@ -266,12 +412,13 @@ export default function NotificationsPage() {
 
   const handleMarkRead = async (notifId) => {
     try {
-      const res = await fetch(`/api/notifications/${notifId}/read`, {
+      const res = await fetch(buildApiUrl(`/api/notifications/${notifId}/read`), {
         method: 'POST',
         credentials: 'include',
         headers: getAuthHeaders(),
       });
       if (res.ok) {
+        recordNotificationInteraction('mark_notification_read', { notification_id: notifId });
         loadData();
       }
     } catch {
@@ -285,7 +432,7 @@ export default function NotificationsPage() {
     const reason = (moderationReasons[reportId] || defaultReason || 'Improper content').trim();
 
     try {
-      const res = await fetch(`/api/admin/reports/${reportId}/resolve`, {
+      const res = await fetch(buildApiUrl(`/api/admin/reports/${reportId}/resolve`), {
         method: 'POST',
         credentials: 'include',
         headers: getAuthHeaders(),
@@ -296,6 +443,7 @@ export default function NotificationsPage() {
       });
 
       if (res.ok) {
+        recordNotificationInteraction('resolve_report', { report_id: reportId, decision });
         setFeedbackBanner(
           decision === 'delete_content'
             ? 'Content removed and notifications sent.'
@@ -317,7 +465,7 @@ export default function NotificationsPage() {
     setErrorBanner('');
 
     try {
-      const res = await fetch(`/api/admin/users/${selectedUserId}/status`, {
+      const res = await fetch(buildApiUrl(`/api/admin/users/${selectedUserId}/status`), {
         method: 'POST',
         credentials: 'include',
         headers: getAuthHeaders(),
@@ -328,6 +476,10 @@ export default function NotificationsPage() {
       });
 
       if (res.ok) {
+        recordNotificationInteraction('update_user_status', {
+          target_user_id: selectedUserId,
+          status: userActionStatus,
+        });
         setUserActionReason('');
         setFeedbackBanner('Account status updated and notification sent.');
         loadData();

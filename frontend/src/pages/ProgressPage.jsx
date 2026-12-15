@@ -27,6 +27,8 @@ ChartJS.register(
   Legend
 );
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+
 const TIMEFRAME_OPTIONS = [
   { value: 7, label: 'Last 7 Days' },
   { value: 14, label: 'Last 14 Days' },
@@ -49,6 +51,75 @@ const MEASUREMENT_PALETTE = [
   '#a855f7',
   '#f97316',
 ];
+
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
+function getAuthHeaders(includeJson = true) {
+  const token =
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
 
 function getLocalIsoDate(dateObj = new Date()) {
   const y = dateObj.getFullYear();
@@ -83,8 +154,9 @@ function formatCleanValue(val, decimals = 1) {
 }
 
 function safeParseJson(key, fallback) {
+  if (!isLocalTestMode()) return fallback;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = readPersistenceValue(key);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     return parsed ?? fallback;
@@ -115,11 +187,10 @@ function calculateDailyWorkoutVolume(workoutLogs, dateStr) {
   return vol;
 }
 
-function getWorkoutDurationMinutesForDate(workoutLogs, dateStr) {
+function getWorkoutDurationMinutesForDate(workoutLogs, dateStr, sessionHistory = []) {
   let minutes = 0;
   let hasSession = false;
 
-  const sessionHistory = safeParseJson('bip_workout_sessions', []);
   if (Array.isArray(sessionHistory)) {
     const foundSession = sessionHistory.find((s) => s && s.date === dateStr);
     if (foundSession) {
@@ -511,14 +582,17 @@ function AccentOptionPicker({ id, options, value, onChange, minWidth = '210px' }
 }
 
 export default function ProgressPage() {
-  const [isConfigured, setIsConfigured] = useState(
-    () => localStorage.getItem('progress_configured') === 'true'
+  const localMode = isLocalTestMode();
+
+  const [isConfigured, setIsConfigured] = useState(() =>
+    localMode ? readPersistenceValue('progress_configured') === 'true' : false
   );
-  const [hubOptIn, setHubOptIn] = useState(
-    () => localStorage.getItem('progress_hub_optin') === 'true'
+  const [hubOptIn, setHubOptIn] = useState(() =>
+    localMode ? readPersistenceValue('progress_hub_optin') === 'true' : false
   );
   const [configCardOpen, setConfigCardOpen] = useState(() => {
-    const configured = localStorage.getItem('progress_configured') === 'true';
+    if (!localMode) return true;
+    const configured = readPersistenceValue('progress_configured') === 'true';
     return !configured;
   });
 
@@ -528,41 +602,206 @@ export default function ProgressPage() {
     typeof window !== 'undefined' ? window.innerWidth < 576 : false
   );
   const [isExporting, setIsExporting] = useState(false);
+  const [remoteLogs, setRemoteLogs] = useState({
+    workoutLogs: {},
+    bodyLogs: [],
+    sleepLogs: [],
+    waterLogs: {},
+    sessionHistory: [],
+  });
 
   const exportableReportRef = useRef(null);
   const analyticsContentRef = useRef(null);
+
+  const recordProgressInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('progress_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('progress_interactions', JSON.stringify(next));
+        } catch {     
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/progress/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  const persistProgressStateToNeon = useCallback(
+    (nextState) => {
+      if (localMode) return;
+      fetch(buildApiUrl('/api/progress/state'), {
+        method: 'PUT',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(nextState),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  useEffect(() => {
+    if (localMode) return;
+
+    fetch(buildApiUrl('/api/progress/state'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const resolved = data.state || data;
+        const configuredVal = Boolean(
+          resolved.configured ?? resolved.progress_configured ?? data.configured
+        );
+        const optInVal = Boolean(
+          resolved.hubOptIn ?? resolved.progress_hub_optin ?? data.hubOptIn
+        );
+        setIsConfigured(configuredVal);
+        setHubOptIn(optInVal);
+        setConfigCardOpen(!configuredVal);
+        if (resolved.timeframeDays || resolved.timeframe_days) {
+          setTimeframeDays(Number(resolved.timeframeDays || resolved.timeframe_days) || 30);
+        }
+      })
+      .catch(() => {});
+  }, [localMode]);
+
+  useEffect(() => {
+    if (localMode) return;
+
+    fetch(buildApiUrl(`/api/progress/analytics?days=${encodeURIComponent(timeframeDays)}`), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const payload = data.analytics || data;
+        setRemoteLogs({
+          workoutLogs:
+            payload.workoutLogs && typeof payload.workoutLogs === 'object'
+              ? payload.workoutLogs
+              : payload.bip_muscle_logs && typeof payload.bip_muscle_logs === 'object'
+              ? payload.bip_muscle_logs
+              : {},
+          bodyLogs: Array.isArray(payload.bodyLogs)
+            ? payload.bodyLogs
+            : Array.isArray(payload.body_metrics_history)
+            ? payload.body_metrics_history
+            : [],
+          sleepLogs: Array.isArray(payload.sleepLogs)
+            ? payload.sleepLogs
+            : Array.isArray(payload.sleep_metrics_history)
+            ? payload.sleep_metrics_history
+            : [],
+          waterLogs:
+            payload.waterLogs && typeof payload.waterLogs === 'object'
+              ? payload.waterLogs
+              : Array.isArray(payload.water_metrics_history)
+              ? payload.water_metrics_history
+              : payload.water_metrics_history && typeof payload.water_metrics_history === 'object'
+              ? payload.water_metrics_history
+              : {},
+          sessionHistory: Array.isArray(payload.sessionHistory)
+            ? payload.sessionHistory
+            : Array.isArray(payload.bip_workout_sessions)
+            ? payload.bip_workout_sessions
+            : [],
+        });
+      })
+      .catch(() => {});
+  }, [localMode, timeframeDays]);
 
   useEffect(() => {
     const handleResize = () => {
       setIsNarrow(window.innerWidth < 576);
     };
+    const handleClick = (e) => {
+      const targetEl = e.target.closest('button, a, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordProgressInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+      });
+    };
+
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
+    document.addEventListener('click', handleClick);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      document.removeEventListener('click', handleClick);
+    };
+  }, [recordProgressInteraction]);
 
   const showAnalyticsContent = isConfigured && hubOptIn && !configCardOpen;
 
   const handleToggleHubCheckbox = (checked) => {
     setHubOptIn(checked);
-    localStorage.setItem('progress_hub_optin', String(checked));
+    writePersistenceValue('progress_hub_optin', String(checked));
+    let nextConfigured = isConfigured;
     if (!checked) {
-      localStorage.setItem('progress_configured', 'false');
+      writePersistenceValue('progress_configured', 'false');
+      nextConfigured = false;
       setIsConfigured(false);
     }
+    persistProgressStateToNeon({
+      configured: nextConfigured,
+      hubOptIn: checked,
+      timeframeDays,
+    });
+    recordProgressInteraction('toggle_progress_hub', { enabled: checked });
   };
 
   const handleSaveConfiguration = () => {
-    localStorage.setItem('progress_configured', 'true');
-    localStorage.setItem('progress_hub_optin', 'true');
+    writePersistenceValue('progress_configured', 'true');
+    writePersistenceValue('progress_hub_optin', 'true');
     setIsConfigured(true);
     setHubOptIn(true);
     setConfigCardOpen(false);
+    persistProgressStateToNeon({
+      configured: true,
+      hubOptIn: true,
+      timeframeDays,
+    });
+    recordProgressInteraction('save_progress_configuration', { timeframe_days: timeframeDays });
   };
 
   const handleOpenConfigurationHub = () => {
     setConfigCardOpen(true);
     setHubOptIn(true);
-    localStorage.setItem('progress_hub_optin', 'true');
+    writePersistenceValue('progress_hub_optin', 'true');
+    persistProgressStateToNeon({
+      configured: isConfigured,
+      hubOptIn: true,
+      timeframeDays,
+    });
+    recordProgressInteraction('open_progress_configuration');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -570,15 +809,26 @@ export default function ProgressPage() {
     const dates = getDatesRange(timeframeDays);
     const shortLabels = dates.map((d) => d.slice(5));
 
-    const workoutLogs = safeParseJson('bip_muscle_logs', {});
-    const bodyLogsRaw = safeParseJson('body_metrics_history', []);
+    const workoutLogs = localMode ? safeParseJson('bip_muscle_logs', {}) : remoteLogs.workoutLogs;
+    const bodyLogsRaw = localMode
+      ? safeParseJson('body_metrics_history', [])
+      : remoteLogs.bodyLogs;
     const bodyLogs = Array.isArray(bodyLogsRaw) ? bodyLogsRaw : [];
-    const sleepLogsRaw = safeParseJson('sleep_metrics_history', []);
+    const sleepLogsRaw = localMode
+      ? safeParseJson('sleep_metrics_history', [])
+      : remoteLogs.sleepLogs;
     const sleepLogs = Array.isArray(sleepLogsRaw) ? sleepLogsRaw : [];
-    const waterLogs = safeParseJson('water_metrics_history', {});
+    const waterLogs = localMode
+      ? safeParseJson('water_metrics_history', {})
+      : remoteLogs.waterLogs;
+    const sessionHistory = localMode
+      ? safeParseJson('bip_workout_sessions', [])
+      : remoteLogs.sessionHistory;
 
     const workoutData = dates.map((d) => calculateDailyWorkoutVolume(workoutLogs, d));
-    const durationData = dates.map((d) => getWorkoutDurationMinutesForDate(workoutLogs, d));
+    const durationData = dates.map((d) =>
+      getWorkoutDurationMinutesForDate(workoutLogs, d, sessionHistory)
+    );
     const bodyData = dates.map((d) => getBodyMetricForDate(bodyLogs, d));
     const sleepData = dates.map((d) => getSleepHoursForDate(sleepLogs, d));
     const waterData = dates.map((d) => getWaterVolumeForDate(waterLogs, d));
@@ -819,7 +1069,7 @@ export default function ProgressPage() {
       overlayAnalysisText,
       insights,
     };
-  }, [timeframeDays, selectedMeasurementRegion, isNarrow]);
+  }, [timeframeDays, selectedMeasurementRegion, isNarrow, localMode, remoteLogs]);
 
   const createExportClone = useCallback((sourceEl) => {
     const clone = sourceEl.cloneNode(true);
@@ -867,6 +1117,7 @@ export default function ProgressPage() {
     if (!sourceEl || isExporting) return;
 
     setIsExporting(true);
+    recordProgressInteraction('export_report_pdf', { timeframe_days: timeframeDays });
     let wrapper = null;
     try {
       await ensureExportLibs();
@@ -960,6 +1211,7 @@ export default function ProgressPage() {
     if (!sourceEl || isExporting) return;
 
     setIsExporting(true);
+    recordProgressInteraction('export_report_image', { timeframe_days: timeframeDays });
     let wrapper = null;
     try {
       await ensureExportLibs();
@@ -1268,7 +1520,16 @@ export default function ProgressPage() {
                     id="analyticsTimeframe"
                     options={TIMEFRAME_OPTIONS}
                     value={timeframeDays}
-                    onChange={(val) => setTimeframeDays(parseInt(val, 10))}
+                    onChange={(val) => {
+                      const parsedDays = parseInt(val, 10);
+                      setTimeframeDays(parsedDays);
+                      persistProgressStateToNeon({
+                        configured: isConfigured,
+                        hubOptIn,
+                        timeframeDays: parsedDays,
+                      });
+                      recordProgressInteraction('change_timeframe', { timeframe_days: parsedDays });
+                    }}
                     minWidth="215px"
                   />
                 </div>
@@ -1514,7 +1775,10 @@ export default function ProgressPage() {
                                   borderColor: 'rgba(148, 163, 184, 0.3)',
                                 }),
                           }}
-                          onClick={() => setSelectedMeasurementRegion(reg)}
+                          onClick={() => {
+                            setSelectedMeasurementRegion(reg);
+                            recordProgressInteraction('select_measurement_region', { region: reg });
+                          }}
                         >
                           {reg === 'All' ? 'All Regions' : reg}
                         </button>

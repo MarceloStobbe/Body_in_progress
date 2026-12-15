@@ -1,5 +1,63 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
 
 function readCsrfToken() {
   const metaToken = document
@@ -11,6 +69,23 @@ function readCsrfToken() {
     .split('; ')
     .find((row) => row.startsWith('csrf_token=') || row.startsWith('XSRF-TOKEN='));
   return cookieMatch ? decodeURIComponent(cookieMatch.split('=').slice(1).join('=')) : '';
+}
+
+function getRequestHeaders() {
+  const token =
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  const csrfToken = readCsrfToken();
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (csrfToken) {
+    headers['X-CSRF-Token'] = csrfToken;
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 function evaluatePasswordStrength(password) {
@@ -28,6 +103,7 @@ function evaluatePasswordStrength(password) {
 }
 
 export default function PasswordPage() {
+  const localMode = isLocalTestMode();
   const navigate = useNavigate();
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -47,6 +123,38 @@ export default function PasswordPage() {
       document.documentElement.classList.contains('dark')
     );
   });
+
+  const recordPasswordInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('password_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('password_interactions', JSON.stringify(next));
+        } catch {
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/password/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
 
   useEffect(() => {
     const detectTheme = () => {
@@ -94,8 +202,27 @@ export default function PasswordPage() {
       attributeFilter: ['data-theme', 'class'],
     });
 
-    return () => observer.disconnect();
-  }, []);
+    const handleClick = (e) => {
+      const targetEl = e.target.closest('button, a, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordPasswordInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+      });
+    };
+
+    document.addEventListener('click', handleClick);
+
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('click', handleClick);
+    };
+  }, [recordPasswordInteraction]);
 
   const newPasswordStrength = evaluatePasswordStrength(newPassword);
 
@@ -139,27 +266,13 @@ export default function PasswordPage() {
     }
 
     setIsSaving(true);
+    recordPasswordInteraction('password_change_attempt');
 
     try {
-      const token =
-        localStorage.getItem('bip_access_token') || localStorage.getItem('access_token');
-      const csrfToken = readCsrfToken();
-
-      const headers = {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-      };
-      if (csrfToken) {
-        headers['X-CSRF-Token'] = csrfToken;
-      }
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-
-      const response = await fetch('/api/profile/password', {
+      const response = await fetch(buildApiUrl('/api/profile/password'), {
         method: 'POST',
         credentials: 'include',
-        headers,
+        headers: getRequestHeaders(),
         body: JSON.stringify({
           current_password: currentPassword,
           new_password: newPassword,
@@ -170,16 +283,24 @@ export default function PasswordPage() {
       const data = await response.json().catch(() => ({}));
 
       if (response.ok) {
+        if (data.access_token || data.token) {
+          const nextToken = data.access_token || data.token;
+          writePersistenceValue('bip_access_token', nextToken);
+          writePersistenceValue('access_token', nextToken);
+        }
+        recordPasswordInteraction('password_change_success');
         setCurrentPassword('');
         setNewPassword('');
         setConfirmPassword('');
         setStatusType('success');
         setStatusMessage(data.message || 'Password updated successfully.');
       } else {
+        recordPasswordInteraction('password_change_failed', { status: response.status });
         setStatusType('danger');
         setStatusMessage(data.message || data.error || 'Could not update password.');
       }
     } catch {
+      recordPasswordInteraction('password_change_error');
       setStatusType('danger');
       setStatusMessage('Unable to update password right now. Please try again.');
     } finally {
@@ -250,7 +371,11 @@ export default function PasswordPage() {
                     className="btn btn-outline-secondary"
                     style={eyeButtonStyle}
                     aria-label={showCurrentPassword ? 'Hide password' : 'Show password'}
-                    onClick={() => setShowCurrentPassword((prev) => !prev)}
+                    onClick={() => {
+                      const next = !showCurrentPassword;
+                      setShowCurrentPassword(next);
+                      recordPasswordInteraction('toggle_current_password', { visible: next });
+                    }}
                   >
                     <i className={`bi ${showCurrentPassword ? 'bi-eye-slash' : 'bi-eye'}`}></i>
                   </button>
@@ -283,7 +408,11 @@ export default function PasswordPage() {
                     className="btn btn-outline-secondary"
                     style={eyeButtonStyle}
                     aria-label={showNewPassword ? 'Hide password' : 'Show password'}
-                    onClick={() => setShowNewPassword((prev) => !prev)}
+                    onClick={() => {
+                      const next = !showNewPassword;
+                      setShowNewPassword(next);
+                      recordPasswordInteraction('toggle_new_password', { visible: next });
+                    }}
                   >
                     <i className={`bi ${showNewPassword ? 'bi-eye-slash' : 'bi-eye'}`}></i>
                   </button>
@@ -336,7 +465,10 @@ export default function PasswordPage() {
                 type="button"
                 className="btn px-4 py-2 fw-bold rounded-pill shadow-sm text-uppercase theme-outline-btn"
                 style={{ fontSize: '0.85rem', letterSpacing: '0.5px' }}
-                onClick={() => navigate('/dashboard')}
+                onClick={() => {
+                  recordPasswordInteraction('cancel_password_edit');
+                  navigate('/dashboard');
+                }}
               >
                 Cancel
               </button>

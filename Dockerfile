@@ -22,6 +22,8 @@ FROM python:3.14.4-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    FLASK_ENV=production \
+    STORAGE_MODE=neon \
     PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app

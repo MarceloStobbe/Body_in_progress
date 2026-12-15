@@ -1,10 +1,67 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 const DEFAULT_ACCENT_COLOR = '#82764f';
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 60 * 1000;
+
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
 
 function readCsrfToken() {
   const metaToken = document
@@ -16,6 +73,25 @@ function readCsrfToken() {
     .split('; ')
     .find((row) => row.startsWith('csrf_token=') || row.startsWith('XSRF-TOKEN='));
   return cookieMatch ? decodeURIComponent(cookieMatch.split('=').slice(1).join('=')) : '';
+}
+
+function buildRequestHeaders(accessToken = null) {
+  const csrfToken = readCsrfToken();
+  const token =
+    accessToken ||
+    readPersistenceValue('bip_access_token') ||
+    readPersistenceValue('access_token');
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (csrfToken) {
+    headers['X-CSRF-Token'] = csrfToken;
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 function evaluatePasswordStrength(password) {
@@ -36,14 +112,7 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-function applySavedUserAccentOnLogin(userObj) {
-  const identifier = (userObj?.email || userObj?.id || '')
-    .toString()
-    .trim()
-    .toLowerCase();
-  const userKey = identifier ? `BIP_accent_user_${identifier}` : 'BIP_accent_user_default';
-  const savedAccent = localStorage.getItem(userKey) || 'default';
-
+function applyAccentValue(savedAccent) {
   if (savedAccent && savedAccent !== 'default') {
     document.body.setAttribute('data-accent', savedAccent);
     document.documentElement.style.removeProperty('--accent-color');
@@ -55,7 +124,31 @@ function applySavedUserAccentOnLogin(userObj) {
   }
 }
 
+function applySavedUserAccentOnLogin(userObj, remoteAccent = null) {
+  const identifier = (userObj?.email || userObj?.id || '')
+    .toString()
+    .trim()
+    .toLowerCase();
+  const userKey = identifier ? `BIP_accent_user_${identifier}` : 'BIP_accent_user_default';
+
+  if (isLocalTestMode()) {
+    const savedAccent = readPersistenceValue(userKey) || 'default';
+    applyAccentValue(savedAccent);
+    return;
+  }
+
+  const resolvedAccent =
+    remoteAccent ||
+    userObj?.accent_color ||
+    userObj?.accentColor ||
+    readPersistenceValue(userKey) ||
+    'default';
+  writePersistenceValue(userKey, resolvedAccent);
+  applyAccentValue(resolvedAccent);
+}
+
 export default function LoginPage() {
+  const localMode = isLocalTestMode();
   const { login, logout } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -95,6 +188,38 @@ export default function LoginPage() {
   const [registerError, setRegisterError] = useState('');
   const [isRegistering, setIsRegistering] = useState(false);
 
+  const recordAuthInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('auth_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('auth_interactions', JSON.stringify(next));
+        } catch {
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/auth/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildRequestHeaders(),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
   useEffect(() => {
     if (resetTokenFromUrl) {
       setResetToken(resetTokenFromUrl);
@@ -108,11 +233,28 @@ export default function LoginPage() {
     document.documentElement.style.setProperty('--accent-color', DEFAULT_ACCENT_COLOR);
     document.body.style.setProperty('--accent-color', DEFAULT_ACCENT_COLOR);
 
+    const handleClick = (e) => {
+      const targetEl = e.target.closest('a, button, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordAuthInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+      });
+    };
+
+    document.addEventListener('click', handleClick);
+
     return () => {
+      document.removeEventListener('click', handleClick);
       document.documentElement.style.removeProperty('--accent-color');
       document.body.style.removeProperty('--accent-color');
     };
-  }, []);
+  }, [recordAuthInteraction]);
 
   useEffect(() => {
     if (!lockoutUntil) {
@@ -137,13 +279,35 @@ export default function LoginPage() {
     return () => clearInterval(interval);
   }, [lockoutUntil]);
 
-  const finalizeSession = (rawUser, accessToken, fallbackRedirect = '/dashboard') => {
+  const finalizeSession = async (rawUser, accessToken, fallbackRedirect = '/dashboard') => {
     const normalizedEmail = String(rawUser?.email || '').trim().toLowerCase();
     let perEmailCache = {};
-    try {
-      perEmailCache = JSON.parse(localStorage.getItem(`bip_profile_${normalizedEmail}`) || '{}');
-    } catch {
-      perEmailCache = {};
+
+    if (localMode) {
+      try {
+        perEmailCache = JSON.parse(
+          readPersistenceValue(`bip_profile_${normalizedEmail}`) || '{}'
+        );
+      } catch {
+        perEmailCache = {};
+      }
+    } else if (normalizedEmail) {
+      try {
+        const profileRes = await fetch(
+          buildApiUrl(`/api/auth/profile?email=${encodeURIComponent(normalizedEmail)}`),
+          {
+            method: 'GET',
+            credentials: 'include',
+            headers: buildRequestHeaders(accessToken),
+          }
+        );
+        if (profileRes.ok) {
+          const profileData = await profileRes.json().catch(() => ({}));
+          perEmailCache = profileData.profile || profileData.user || profileData || {};
+        }
+      } catch {
+        perEmailCache = {};
+      }
     }
 
     const cachedPhoto = perEmailCache?.profile_photo || perEmailCache?.profilePhoto || '';
@@ -164,8 +328,23 @@ export default function LoginPage() {
       profilePhoto: resolvedPhoto,
     };
 
+    if (accessToken) {
+      writePersistenceValue('bip_access_token', accessToken);
+      writePersistenceValue('access_token', accessToken);
+    }
+
     if (normalizedEmail) {
-      localStorage.setItem(`bip_profile_${normalizedEmail}`, JSON.stringify(resolvedUser));
+      if (localMode) {
+        writePersistenceValue(`bip_profile_${normalizedEmail}`, JSON.stringify(resolvedUser));
+      } else {
+        writePersistenceValue(`bip_profile_${normalizedEmail}`, JSON.stringify(resolvedUser));
+        fetch(buildApiUrl('/api/auth/profile'), {
+          method: 'PUT',
+          credentials: 'include',
+          headers: buildRequestHeaders(accessToken),
+          body: JSON.stringify({ profile: resolvedUser }),
+        }).catch(() => {});
+      }
     }
 
     logout();
@@ -174,7 +353,10 @@ export default function LoginPage() {
       access_token: accessToken || null,
     });
 
-    applySavedUserAccentOnLogin(resolvedUser);
+    applySavedUserAccentOnLogin(
+      resolvedUser,
+      perEmailCache?.accent_color || perEmailCache?.accentColor || null
+    );
     navigate(fallbackRedirect);
   };
 
@@ -200,21 +382,13 @@ export default function LoginPage() {
     }
 
     setIsLoggingIn(true);
+    recordAuthInteraction('login_attempt', { email: normalizedEmail });
 
     try {
-      const csrfToken = readCsrfToken();
-      const headers = {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-      };
-      if (csrfToken) {
-        headers['X-CSRF-Token'] = csrfToken;
-      }
-
-      const response = await fetch('/api/auth/login', {
+      const response = await fetch(buildApiUrl('/api/auth/login'), {
         method: 'POST',
-        credentials: 'same-origin',
-        headers,
+        credentials: localMode ? 'same-origin' : 'include',
+        headers: buildRequestHeaders(),
         body: JSON.stringify({
           email: normalizedEmail,
           password: loginPassword,
@@ -230,6 +404,7 @@ export default function LoginPage() {
         setFailedAttempts(0);
         setLockoutUntil(0);
         setLoginPassword('');
+        recordAuthInteraction('login_success', { email: normalizedEmail });
 
         const resolvedUser = {
           ...(data.user || {}),
@@ -239,10 +414,18 @@ export default function LoginPage() {
           profile_photo: data.user?.profile_photo || data.user_profile_photo || '',
         };
 
-        finalizeSession(resolvedUser, data.access_token || data.token || null, '/dashboard');
+        await finalizeSession(
+          resolvedUser,
+          data.access_token || data.token || null,
+          '/dashboard'
+        );
       } else {
         const nextAttempts = failedAttempts + 1;
         setFailedAttempts(nextAttempts);
+        recordAuthInteraction('login_failed', {
+          email: normalizedEmail,
+          attempts: nextAttempts,
+        });
         if (nextAttempts >= MAX_LOGIN_ATTEMPTS) {
           const until = Date.now() + LOCKOUT_DURATION_MS;
           setLockoutUntil(until);
@@ -270,21 +453,13 @@ export default function LoginPage() {
     }
 
     setIsSendingResetLink(true);
+    recordAuthInteraction('forgot_password_submit', { email: normalizedEmail });
 
     try {
-      const csrfToken = readCsrfToken();
-      const headers = {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-      };
-      if (csrfToken) {
-        headers['X-CSRF-Token'] = csrfToken;
-      }
-
-      const response = await fetch('/api/auth/forgot-password', {
+      const response = await fetch(buildApiUrl('/api/auth/forgot-password'), {
         method: 'POST',
-        credentials: 'same-origin',
-        headers,
+        credentials: localMode ? 'same-origin' : 'include',
+        headers: buildRequestHeaders(),
         body: JSON.stringify({
           email: normalizedEmail,
         }),
@@ -332,21 +507,13 @@ export default function LoginPage() {
     }
 
     setIsResettingPassword(true);
+    recordAuthInteraction('reset_password_submit');
 
     try {
-      const csrfToken = readCsrfToken();
-      const headers = {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-      };
-      if (csrfToken) {
-        headers['X-CSRF-Token'] = csrfToken;
-      }
-
-      const response = await fetch('/api/auth/reset-password', {
+      const response = await fetch(buildApiUrl('/api/auth/reset-password'), {
         method: 'POST',
-        credentials: 'same-origin',
-        headers,
+        credentials: localMode ? 'same-origin' : 'include',
+        headers: buildRequestHeaders(),
         body: JSON.stringify({
           token: resetToken.trim(),
           password: newPassword,
@@ -409,21 +576,13 @@ export default function LoginPage() {
     }
 
     setIsRegistering(true);
+    recordAuthInteraction('register_submit', { email: normalizedEmail });
 
     try {
-      const csrfToken = readCsrfToken();
-      const headers = {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-      };
-      if (csrfToken) {
-        headers['X-CSRF-Token'] = csrfToken;
-      }
-
-      const response = await fetch('/api/auth/register', {
+      const response = await fetch(buildApiUrl('/api/auth/register'), {
         method: 'POST',
-        credentials: 'same-origin',
-        headers,
+        credentials: localMode ? 'same-origin' : 'include',
+        headers: buildRequestHeaders(),
         body: JSON.stringify({
           name: normalizedName,
           email: normalizedEmail,
@@ -444,6 +603,7 @@ export default function LoginPage() {
           response.status === 201)
       ) {
         setRegPassword('');
+        recordAuthInteraction('register_success', { email: normalizedEmail });
 
         const resolvedUser = {
           ...(data.user || {}),
@@ -453,7 +613,7 @@ export default function LoginPage() {
           profile_photo: data.user?.profile_photo || data.user_profile_photo || '',
         };
 
-        finalizeSession(
+        await finalizeSession(
           resolvedUser,
           data.access_token || data.token || null,
           data.redirect_to || '/dashboard'
@@ -553,6 +713,7 @@ export default function LoginPage() {
                   setActiveTab('login');
                   setLoginView(resetTokenFromUrl ? 'reset' : 'login');
                   setLoginError('');
+                  recordAuthInteraction('switch_tab', { tab: 'login' });
                 }}
               >
                 Sign In
@@ -571,6 +732,7 @@ export default function LoginPage() {
                 onClick={() => {
                   setActiveTab('register');
                   setRegisterError('');
+                  recordAuthInteraction('switch_tab', { tab: 'register' });
                 }}
               >
                 Register
@@ -590,13 +752,21 @@ export default function LoginPage() {
                   <h3 className="fw-bold text-light mb-4 text-center">Welcome Back</h3>
 
                   {loginSuccess && (
-                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="status" style={successBoxStyle}>
+                    <div
+                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
+                      role="status"
+                      style={successBoxStyle}
+                    >
                       {loginSuccess}
                     </div>
                   )}
 
                   {loginError && (
-                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="alert" style={alertBoxStyle}>
+                    <div
+                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
+                      role="alert"
+                      style={alertBoxStyle}
+                    >
                       {loginError}
                     </div>
                   )}
@@ -663,6 +833,7 @@ export default function LoginPage() {
                           setLoginError('');
                           setLoginSuccess('');
                           setLoginView('forgot');
+                          recordAuthInteraction('open_forgot_password');
                         }}
                       >
                         Forgot Password?
@@ -693,7 +864,11 @@ export default function LoginPage() {
                   </p>
 
                   {forgotSuccess && (
-                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="status" style={successBoxStyle}>
+                    <div
+                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
+                      role="status"
+                      style={successBoxStyle}
+                    >
                       <div>{forgotSuccess}</div>
                       {resetToken && (
                         <button
@@ -712,7 +887,11 @@ export default function LoginPage() {
                   )}
 
                   {forgotError && (
-                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="alert" style={alertBoxStyle}>
+                    <div
+                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
+                      role="alert"
+                      style={alertBoxStyle}
+                    >
                       {forgotError}
                     </div>
                   )}
@@ -772,7 +951,11 @@ export default function LoginPage() {
                   </p>
 
                   {resetError && (
-                    <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="alert" style={alertBoxStyle}>
+                    <div
+                      className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
+                      role="alert"
+                      style={alertBoxStyle}
+                    >
                       {resetError}
                     </div>
                   )}
@@ -834,7 +1017,10 @@ export default function LoginPage() {
                     </div>
 
                     <div className="mb-4">
-                      <label htmlFor="confirm-new-password" className="form-label text-light small fw-bold">
+                      <label
+                        htmlFor="confirm-new-password"
+                        className="form-label text-light small fw-bold"
+                      >
                         Confirm New Password
                       </label>
                       <input
@@ -889,7 +1075,11 @@ export default function LoginPage() {
               <h3 className="fw-bold text-light mb-4 text-center">Create Your Account</h3>
 
               {registerError && (
-                <div className="py-2 px-3 mb-3 small rounded-3 fw-semibold" role="alert" style={alertBoxStyle}>
+                <div
+                  className="py-2 px-3 mb-3 small rounded-3 fw-semibold"
+                  role="alert"
+                  style={alertBoxStyle}
+                >
                   {registerError}
                 </div>
               )}

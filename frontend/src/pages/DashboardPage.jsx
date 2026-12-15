@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 
 const CORE_MODULES = [
   {
@@ -45,9 +47,81 @@ const CORE_MODULES = [
   },
 ];
 
-function getConfiguredRoutineCount() {
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
+function getAuthHeaders(includeJson = true) {
+  const token =
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function getConfiguredRoutineCount(routinesOverride = null) {
   try {
-    const routines = JSON.parse(localStorage.getItem('bip_custom_routines') || '[]');
+    const routines =
+      routinesOverride !== null
+        ? routinesOverride
+        : JSON.parse(readPersistenceValue('bip_custom_routines') || '[]');
     if (Array.isArray(routines) && routines.length > 0) {
       return Math.min(8, Math.max(1, routines.length));
     }
@@ -82,9 +156,12 @@ function getCurrentWeekDateStrings() {
   return dates;
 }
 
-function getWeeklyCompletedWorkoutDays() {
+function getWeeklyCompletedWorkoutDays(muscleHistoryOverride = null) {
   try {
-    const muscleHistory = JSON.parse(localStorage.getItem('bip_muscle_logs') || '{}');
+    const muscleHistory =
+      muscleHistoryOverride !== null
+        ? muscleHistoryOverride
+        : JSON.parse(readPersistenceValue('bip_muscle_logs') || '{}');
     if (!muscleHistory || typeof muscleHistory !== 'object') {
       return 0;
     }
@@ -122,10 +199,15 @@ function formatConsistencyPercentage(value) {
   return rounded.toFixed(2).replace(/\.?0+$/, '');
 }
 
-function readDashboardMetrics() {
+function computeDashboardMetricsFromSources({
+  bodyHistory = [],
+  sleepConsumed = null,
+  waterConsumed = null,
+  muscleLogs = {},
+  customRoutines = [],
+}) {
   let weightDisplay = '-- kg';
   try {
-    const bodyHistory = JSON.parse(localStorage.getItem('body_metrics_history') || '[]');
     if (Array.isArray(bodyHistory) && bodyHistory.length > 0) {
       const latestWeight = bodyHistory[bodyHistory.length - 1]?.Weight;
       if (latestWeight > 0) {
@@ -137,19 +219,25 @@ function readDashboardMetrics() {
   }
 
   let sleepDisplay = '-- hrs';
-  const consumedSleep = localStorage.getItem('sleep_consumed_today');
-  if (consumedSleep !== null && consumedSleep !== '' && !Number.isNaN(parseFloat(consumedSleep))) {
-    sleepDisplay = `${parseFloat(consumedSleep).toFixed(1)} hrs`;
+  if (
+    sleepConsumed !== null &&
+    sleepConsumed !== '' &&
+    !Number.isNaN(parseFloat(sleepConsumed))
+  ) {
+    sleepDisplay = `${parseFloat(sleepConsumed).toFixed(1)} hrs`;
   }
 
   let waterDisplay = '-- L';
-  const consumedWater = localStorage.getItem('water_consumed_today');
-  if (consumedWater !== null && consumedWater !== '' && !Number.isNaN(parseFloat(consumedWater))) {
-    waterDisplay = `${parseFloat(consumedWater).toFixed(1)} L`;
+  if (
+    waterConsumed !== null &&
+    waterConsumed !== '' &&
+    !Number.isNaN(parseFloat(waterConsumed))
+  ) {
+    waterDisplay = `${parseFloat(waterConsumed).toFixed(1)} L`;
   }
 
-  const weeklyDays = getWeeklyCompletedWorkoutDays();
-  const routineCount = getConfiguredRoutineCount();
+  const weeklyDays = getWeeklyCompletedWorkoutDays(muscleLogs);
+  const routineCount = getConfiguredRoutineCount(customRoutines);
   const stepPercentage = 100 / routineCount;
   const rawConsistency = Math.min(100, weeklyDays * stepPercentage);
   const formattedConsistency = formatConsistencyPercentage(rawConsistency);
@@ -164,18 +252,92 @@ function readDashboardMetrics() {
   };
 }
 
+function readLocalDashboardMetrics() {
+  if (!isLocalTestMode()) {
+    return computeDashboardMetricsFromSources({});
+  }
+
+  let bodyHistory = [];
+  try {
+    bodyHistory = JSON.parse(readPersistenceValue('body_metrics_history') || '[]');
+  } catch {
+    bodyHistory = [];
+  }
+
+  let muscleLogs = {};
+  try {
+    muscleLogs = JSON.parse(readPersistenceValue('bip_muscle_logs') || '{}');
+  } catch {
+    muscleLogs = {};
+  }
+
+  let customRoutines = [];
+  try {
+    customRoutines = JSON.parse(readPersistenceValue('bip_custom_routines') || '[]');
+  } catch {
+    customRoutines = [];
+  }
+
+  return computeDashboardMetricsFromSources({
+    bodyHistory,
+    sleepConsumed: readPersistenceValue('sleep_consumed_today'),
+    waterConsumed: readPersistenceValue('water_consumed_today'),
+    muscleLogs,
+    customRoutines,
+  });
+}
+
 function readActiveTheme() {
   if (typeof document === 'undefined') return 'dark';
-  return document.body.getAttribute('data-theme') || localStorage.getItem('BIP_theme') || 'dark';
+  return (
+    document.body.getAttribute('data-theme') ||
+    (isLocalTestMode() ? readPersistenceValue('BIP_theme') : null) ||
+    'dark'
+  );
 }
 
 export default function DashboardPage() {
+  const localMode = isLocalTestMode();
   const { user } = useAuth();
   const [theme, setTheme] = useState(() => readActiveTheme());
+  const [serverSummary, setServerSummary] = useState(null);
+
+  const recordDashboardInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('dashboard_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('dashboard_interactions', JSON.stringify(next));
+        } catch {
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/dashboard/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
 
   useEffect(() => {
     if (!document.body.getAttribute('data-theme')) {
-      document.body.setAttribute('data-theme', localStorage.getItem('BIP_theme') || 'dark');
+      const initialTheme = localMode ? readPersistenceValue('BIP_theme') || 'dark' : 'dark';
+      document.body.setAttribute('data-theme', initialTheme);
     }
     setTheme(readActiveTheme());
 
@@ -189,17 +351,53 @@ export default function DashboardPage() {
     });
 
     const handleStorage = (event) => {
+      if (!localMode) return;
       if (event.key === 'BIP_theme') {
         setTheme(event.newValue || 'dark');
       }
     };
 
+    const handleClick = (e) => {
+      const targetEl = e.target.closest('a, button, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      const href = targetEl.getAttribute('href') || '';
+      recordDashboardInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+        href,
+      });
+    };
+
     window.addEventListener('storage', handleStorage);
+    document.addEventListener('click', handleClick);
     return () => {
       observer.disconnect();
       window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('click', handleClick);
     };
-  }, []);
+  }, [localMode, recordDashboardInteraction]);
+
+  useEffect(() => {
+    if (localMode) return;
+
+    fetch(buildApiUrl('/api/dashboard/summary'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data === 'object') {
+          setServerSummary(data.summary || data);
+        }
+      })
+      .catch(() => {});
+  }, [localMode]);
 
   const isLight = theme === 'light';
 
@@ -235,7 +433,42 @@ export default function DashboardPage() {
     color: isLight ? '#4b5563' : '#b5b5b5',
   };
 
-  const metrics = useMemo(() => readDashboardMetrics(), []);
+  const metrics = useMemo(() => {
+    if (localMode) {
+      return readLocalDashboardMetrics();
+    }
+    if (!serverSummary || typeof serverSummary !== 'object') {
+      return computeDashboardMetricsFromSources({});
+    }
+    if (
+      serverSummary.weightDisplay ||
+      serverSummary.sleepDisplay ||
+      serverSummary.waterDisplay ||
+      typeof serverSummary.weeklyDays === 'number'
+    ) {
+      const weeklyDays = Number(serverSummary.weeklyDays || 0);
+      const rawConsistency =
+        typeof serverSummary.rawConsistency === 'number' ? serverSummary.rawConsistency : 0;
+      return {
+        weightDisplay: serverSummary.weightDisplay || '-- kg',
+        sleepDisplay: serverSummary.sleepDisplay || '-- hrs',
+        waterDisplay: serverSummary.waterDisplay || '-- L',
+        weeklyDays,
+        rawConsistency,
+        formattedConsistency:
+          serverSummary.formattedConsistency || formatConsistencyPercentage(rawConsistency),
+      };
+    }
+    return computeDashboardMetricsFromSources({
+      bodyHistory: serverSummary.body_metrics_history || serverSummary.bodyHistory || [],
+      sleepConsumed:
+        serverSummary.sleep_consumed_today ?? serverSummary.sleepConsumed ?? null,
+      waterConsumed:
+        serverSummary.water_consumed_today ?? serverSummary.waterConsumed ?? null,
+      muscleLogs: serverSummary.bip_muscle_logs || serverSummary.muscleLogs || {},
+      customRoutines: serverSummary.bip_custom_routines || serverSummary.customRoutines || [],
+    });
+  }, [localMode, serverSummary]);
 
   if (user?.role === 'admin') {
     return <Navigate to="/notifications" replace />;
@@ -245,7 +478,7 @@ export default function DashboardPage() {
     user?.first_name ||
     user?.name ||
     user?.username ||
-    window.currentUserName ||
+    (typeof window !== 'undefined' ? window.currentUserName : '') ||
     'User';
   const firstName = rawName && rawName !== 'User' ? rawName.split(' ')[0] : 'User';
 

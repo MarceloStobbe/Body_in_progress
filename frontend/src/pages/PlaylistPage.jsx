@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+
 const ALL_PRESETS = [
   { name: 'Ultimate Gym Station', stream: 'https://stream.antenne.de/antenne/stream/mp3' },
   { name: 'Heavy Rock & Metal Gym', stream: 'https://stream.rockantenne.de/heavy-metal/stream/mp3' },
@@ -10,9 +12,91 @@ const ALL_PRESETS = [
   { name: 'EDM & House Fitness', stream: 'https://electro.dancewave.online/dance.mp3' },
 ];
 
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
+function removePersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      memoryStore.delete(key);
+    }
+    return;
+  }
+  memoryStore.delete(key);
+}
+
+function getAuthHeaders() {
+  const token =
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 function readStoredPlaylists() {
+  if (!isLocalTestMode()) return [];
   try {
-    const parsed = JSON.parse(localStorage.getItem('bip_playlists_list') || '[]');
+    const parsed = JSON.parse(readPersistenceValue('bip_playlists_list') || '[]');
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -20,24 +104,30 @@ function readStoredPlaylists() {
 }
 
 function readInitialHubOptIn() {
-  const savedOptIn = localStorage.getItem('playlist_hub_optin');
+  if (!isLocalTestMode()) return false;
+  const savedOptIn = readPersistenceValue('playlist_hub_optin');
   if (savedOptIn !== null) {
     return savedOptIn === 'true';
   }
   const initialList = readStoredPlaylists();
-  const initialActive = localStorage.getItem('bip_active_playlist_id') || '';
+  const initialActive = readPersistenceValue('bip_active_playlist_id') || '';
   return !(initialList.length > 0 && initialActive);
 }
 
 export default function PlaylistPage() {
+  const localMode = isLocalTestMode();
+
   const [playlists, setPlaylists] = useState(() => readStoredPlaylists());
-  const [activeId, setActiveId] = useState(() => localStorage.getItem('bip_active_playlist_id') || '');
+  const [activeId, setActiveId] = useState(() =>
+    localMode ? readPersistenceValue('bip_active_playlist_id') || '' : ''
+  );
   const [hubOptIn, setHubOptIn] = useState(() => readInitialHubOptIn());
   const [isConfigOpen, setIsConfigOpen] = useState(() => {
+    if (!localMode) return true;
     const optIn = readInitialHubOptIn();
     if (!optIn) return true;
     const initialList = readStoredPlaylists();
-    const initialActive = localStorage.getItem('bip_active_playlist_id') || '';
+    const initialActive = readPersistenceValue('bip_active_playlist_id') || '';
     return !(initialList.length > 0 && initialActive);
   });
 
@@ -55,9 +145,125 @@ export default function PlaylistPage() {
   const audioRef = useRef(null);
   const customModalRef = useRef(null);
 
+  const recordPlaylistInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('playlist_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('playlist_interactions', JSON.stringify(next));
+        } catch {
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/playlist/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  const persistPlaylistStateToNeon = useCallback(
+    (payload) => {
+      if (localMode) return;
+      fetch(buildApiUrl('/api/playlist/state'), {
+        method: 'PUT',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  useEffect(() => {
+    if (localMode) return;
+
+    fetch(buildApiUrl('/api/playlist/state'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const resolved = data.state || data;
+        const serverStations = Array.isArray(resolved.playlists)
+          ? resolved.playlists
+          : Array.isArray(resolved.stations)
+          ? resolved.stations
+          : Array.isArray(data.playlists)
+          ? data.playlists
+          : null;
+
+        if (serverStations) {
+          setPlaylists(serverStations);
+          writePersistenceValue('bip_playlists_list', JSON.stringify(serverStations));
+        }
+
+        const resolvedActiveId =
+          resolved.activeId || resolved.active_playlist_id || data.activeId || '';
+        if (resolvedActiveId) {
+          setActiveId(resolvedActiveId);
+          writePersistenceValue('bip_active_playlist_id', resolvedActiveId);
+        }
+
+        const resolvedOptIn =
+          typeof resolved.hubOptIn === 'boolean'
+            ? resolved.hubOptIn
+            : typeof resolved.hub_opt_in === 'boolean'
+            ? resolved.hub_opt_in
+            : null;
+
+        if (resolvedOptIn !== null) {
+          setHubOptIn(resolvedOptIn);
+          writePersistenceValue('playlist_hub_optin', String(resolvedOptIn));
+          const listToCheck = serverStations || [];
+          const activeToCheck = resolvedActiveId || '';
+          setIsConfigOpen(!resolvedOptIn || !(listToCheck.length > 0 && activeToCheck));
+        }
+      })
+      .catch(() => {});
+  }, [localMode]);
+
+  useEffect(() => {
+    const handleClick = (e) => {
+      const targetEl = e.target.closest('button, a, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordPlaylistInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+      });
+    };
+
+    document.addEventListener('click', handleClick);
+    return () => {
+      document.removeEventListener('click', handleClick);
+    };
+  }, [recordPlaylistInteraction]);
+
   const stopAllAudio = useCallback(() => {
-    localStorage.setItem('bip_header_radio_closed', 'true');
-    localStorage.setItem('bip_header_radio_playing', 'false');
+    writePersistenceValue('bip_header_radio_closed', 'true');
+    writePersistenceValue('bip_header_radio_playing', 'false');
 
     if (audioRef.current) {
       audioRef.current.pause();
@@ -92,11 +298,12 @@ export default function PlaylistPage() {
       setRenameValue(target.name);
       setModalTitle('Rename Station');
       setModalMessage('');
+      recordPlaylistInteraction('open_rename_station', { station_id: id });
       if (customModalRef.current) {
         Modal.getOrCreateInstance(customModalRef.current).show();
       }
     },
-    [playlists]
+    [playlists, recordPlaylistInteraction]
   );
 
   const confirmRename = () => {
@@ -106,14 +313,14 @@ export default function PlaylistPage() {
         p.id === renameTargetId ? { ...p, name: trimmed } : p
       );
       setPlaylists(updated);
-      localStorage.setItem('bip_playlists_list', JSON.stringify(updated));
+      writePersistenceValue('bip_playlists_list', JSON.stringify(updated));
 
-      const rawStation = localStorage.getItem('bip_header_radio_station');
+      const rawStation = readPersistenceValue('bip_header_radio_station');
       if (rawStation) {
         try {
           const st = JSON.parse(rawStation);
           if (st && st.id === renameTargetId) {
-            localStorage.setItem(
+            writePersistenceValue(
               'bip_header_radio_station',
               JSON.stringify({ ...st, name: trimmed })
             );
@@ -121,6 +328,25 @@ export default function PlaylistPage() {
           }
         } catch {}
       }
+
+      if (!localMode) {
+        persistPlaylistStateToNeon({
+          playlists: updated,
+          activeId,
+          hubOptIn,
+        });
+        fetch(buildApiUrl(`/api/playlist/stations/${encodeURIComponent(renameTargetId)}`), {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ name: trimmed }),
+        }).catch(() => {});
+      }
+
+      recordPlaylistInteraction('rename_station', {
+        station_id: renameTargetId,
+        name: trimmed,
+      });
     }
 
     setRenameTargetId(null);
@@ -141,21 +367,24 @@ export default function PlaylistPage() {
       }
 
       if (action === 'play') {
-        localStorage.setItem('bip_header_radio_closed', 'false');
-        localStorage.setItem('bip_header_radio_playing', 'true');
+        writePersistenceValue('bip_header_radio_closed', 'false');
+        writePersistenceValue('bip_header_radio_playing', 'true');
+        recordPlaylistInteraction('header_radio_play', { active_id: activeId });
         if (audioEl) {
           audioEl.play().catch(() => {});
         }
         window.dispatchEvent(new CustomEvent('bipRadioStateChanged'));
       } else if (action === 'pause') {
-        localStorage.setItem('bip_header_radio_playing', 'false');
+        writePersistenceValue('bip_header_radio_playing', 'false');
+        recordPlaylistInteraction('header_radio_pause', { active_id: activeId });
         if (audioEl) {
           audioEl.pause();
         }
         window.dispatchEvent(new CustomEvent('bipRadioStateChanged'));
       } else if (action === 'close') {
         stopAllAudio();
-        const currentActive = localStorage.getItem('bip_active_playlist_id');
+        recordPlaylistInteraction('header_radio_close', { active_id: activeId });
+        const currentActive = readPersistenceValue('bip_active_playlist_id');
         if (currentActive) {
           setActiveId(currentActive);
         }
@@ -164,7 +393,7 @@ export default function PlaylistPage() {
 
     window.addEventListener('bipHeaderRadioCommand', handleHeaderCommand);
     return () => window.removeEventListener('bipHeaderRadioCommand', handleHeaderCommand);
-  }, [hubOptIn, stopAllAudio]);
+  }, [activeId, hubOptIn, recordPlaylistInteraction, stopAllAudio]);
 
   const activeStation =
     playlists.find((p) => p.id === activeId) || (playlists.length > 0 ? playlists[0] : null);
@@ -181,20 +410,21 @@ export default function PlaylistPage() {
     if (!audioEl) return;
 
     const globalAudio = document.getElementById('bipGlobalRadioAudio');
-    const isClosed = localStorage.getItem('bip_header_radio_closed') === 'true';
-    const isPlayingStored = localStorage.getItem('bip_header_radio_playing') === 'true';
+    const isClosed = readPersistenceValue('bip_header_radio_closed') === 'true';
+    const isPlayingStored = readPersistenceValue('bip_header_radio_playing') === 'true';
 
     const onPlay = () => {
-      if (!localStorage.getItem('playlist_hub_optin') || localStorage.getItem('playlist_hub_optin') === 'false') {
+      const currentOptIn = readPersistenceValue('playlist_hub_optin');
+      if (currentOptIn === 'false' || (!localMode && !hubOptIn)) {
         audioEl.pause();
         return;
       }
       if (globalAudio) {
         globalAudio.pause();
       }
-      localStorage.setItem('bip_header_radio_closed', 'false');
-      localStorage.setItem('bip_header_radio_playing', 'true');
-      localStorage.setItem(
+      writePersistenceValue('bip_header_radio_closed', 'false');
+      writePersistenceValue('bip_header_radio_playing', 'true');
+      writePersistenceValue(
         'bip_header_radio_station',
         JSON.stringify({
           id: activeStation.id,
@@ -206,7 +436,7 @@ export default function PlaylistPage() {
     };
 
     const onPause = () => {
-      localStorage.setItem('bip_header_radio_playing', 'false');
+      writePersistenceValue('bip_header_radio_playing', 'false');
       window.dispatchEvent(new CustomEvent('bipRadioStateChanged'));
     };
 
@@ -221,25 +451,43 @@ export default function PlaylistPage() {
       audioEl.removeEventListener('play', onPlay);
       audioEl.removeEventListener('pause', onPause);
     };
-  }, [activeStation, hubOptIn, isConfigOpen]);
+  }, [activeStation, hubOptIn, isConfigOpen, localMode]);
 
   const handleToggleHubOptIn = (checked) => {
     setHubOptIn(checked);
-    localStorage.setItem('playlist_hub_optin', String(checked));
+    writePersistenceValue('playlist_hub_optin', String(checked));
+    recordPlaylistInteraction('toggle_hub_opt_in', { enabled: checked });
 
     if (!checked) {
       setIsConfigOpen(true);
       setShowAddForm(false);
       stopAllAudio();
+      if (!localMode) {
+        persistPlaylistStateToNeon({
+          playlists,
+          activeId,
+          hubOptIn: false,
+        });
+      }
     } else {
-      const storedList = readStoredPlaylists();
+      const storedList = localMode ? readStoredPlaylists() : playlists;
       setPlaylists(storedList);
-      const storedActive = localStorage.getItem('bip_active_playlist_id') || '';
+      const storedActive = readPersistenceValue('bip_active_playlist_id') || activeId || '';
+      let nextActiveId = activeId;
       if (storedActive && storedList.some((p) => p.id === storedActive)) {
+        nextActiveId = storedActive;
         setActiveId(storedActive);
       } else if (storedList.length > 0) {
+        nextActiveId = storedList[0].id;
         setActiveId(storedList[0].id);
-        localStorage.setItem('bip_active_playlist_id', storedList[0].id);
+        writePersistenceValue('bip_active_playlist_id', storedList[0].id);
+      }
+      if (!localMode) {
+        persistPlaylistStateToNeon({
+          playlists: storedList,
+          activeId: nextActiveId,
+          hubOptIn: true,
+        });
       }
     }
   };
@@ -257,12 +505,33 @@ export default function PlaylistPage() {
     const newObj = { id: `radio_${Date.now()}`, name: trimmedName, stream: trimmedUrl };
     const updated = [...playlists, newObj];
     setPlaylists(updated);
-    localStorage.setItem('bip_playlists_list', JSON.stringify(updated));
+    writePersistenceValue('bip_playlists_list', JSON.stringify(updated));
 
+    let nextActiveId = activeId;
     if (!activeId) {
+      nextActiveId = newObj.id;
       setActiveId(newObj.id);
-      localStorage.setItem('bip_active_playlist_id', newObj.id);
+      writePersistenceValue('bip_active_playlist_id', newObj.id);
     }
+
+    if (!localMode) {
+      persistPlaylistStateToNeon({
+        playlists: updated,
+        activeId: nextActiveId,
+        hubOptIn: true,
+      });
+      fetch(buildApiUrl('/api/playlist/stations'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(newObj),
+      }).catch(() => {});
+    }
+
+    recordPlaylistInteraction('add_custom_station', {
+      station_id: newObj.id,
+      name: trimmedName,
+    });
 
     setShowAddForm(false);
     setNewName('');
@@ -279,30 +548,72 @@ export default function PlaylistPage() {
     };
     const updated = [...playlists, newObj];
     setPlaylists(updated);
-    localStorage.setItem('bip_playlists_list', JSON.stringify(updated));
+    writePersistenceValue('bip_playlists_list', JSON.stringify(updated));
 
+    let nextActiveId = activeId;
     if (!activeId) {
+      nextActiveId = newObj.id;
       setActiveId(newObj.id);
-      localStorage.setItem('bip_active_playlist_id', newObj.id);
+      writePersistenceValue('bip_active_playlist_id', newObj.id);
     }
+
+    if (!localMode) {
+      persistPlaylistStateToNeon({
+        playlists: updated,
+        activeId: nextActiveId,
+        hubOptIn: true,
+      });
+      fetch(buildApiUrl('/api/playlist/stations'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(newObj),
+      }).catch(() => {});
+    }
+
+    recordPlaylistInteraction('add_preset_station', {
+      station_id: newObj.id,
+      name,
+    });
   };
 
   const handleDeletePlaylist = (id) => {
     const updated = playlists.filter((p) => p.id !== id);
     setPlaylists(updated);
-    localStorage.setItem('bip_playlists_list', JSON.stringify(updated));
+    writePersistenceValue('bip_playlists_list', JSON.stringify(updated));
+
+    let nextActiveId = activeId;
+    let nextConfigOpen = isConfigOpen;
 
     if (activeId === id) {
       if (updated.length > 0) {
+        nextActiveId = updated[0].id;
         setActiveId(updated[0].id);
-        localStorage.setItem('bip_active_playlist_id', updated[0].id);
+        writePersistenceValue('bip_active_playlist_id', updated[0].id);
       } else {
+        nextActiveId = '';
         setActiveId('');
-        localStorage.removeItem('bip_active_playlist_id');
+        removePersistenceValue('bip_active_playlist_id');
         stopAllAudio();
+        nextConfigOpen = true;
         setIsConfigOpen(true);
       }
     }
+
+    if (!localMode) {
+      persistPlaylistStateToNeon({
+        playlists: updated,
+        activeId: nextActiveId,
+        hubOptIn: updated.length > 0 ? hubOptIn : false,
+      });
+      fetch(buildApiUrl(`/api/playlist/stations/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      }).catch(() => {});
+    }
+
+    recordPlaylistInteraction('delete_station', { station_id: id, config_open: nextConfigOpen });
   };
 
   const handleSaveAndReturnToMain = () => {
@@ -317,8 +628,14 @@ export default function PlaylistPage() {
     if (playlists.length > 0) {
       const nextActive = activeId || playlists[0].id;
       setActiveId(nextActive);
-      localStorage.setItem('bip_active_playlist_id', nextActive);
+      writePersistenceValue('bip_active_playlist_id', nextActive);
       setIsConfigOpen(false);
+      persistPlaylistStateToNeon({
+        playlists,
+        activeId: nextActive,
+        hubOptIn: true,
+      });
+      recordPlaylistInteraction('save_playlist_configuration', { active_id: nextActive });
     } else {
       openInfoModal('Info', 'Please add at least one radio station first.');
     }
@@ -326,19 +643,20 @@ export default function PlaylistPage() {
 
   const handleOpenPlaylistHub = () => {
     setIsConfigOpen(true);
+    recordPlaylistInteraction('open_playlist_hub');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSelectStation = (id) => {
     if (!hubOptIn) return;
     setActiveId(id);
-    localStorage.setItem('bip_active_playlist_id', id);
-    localStorage.setItem('bip_header_radio_closed', 'false');
-    localStorage.setItem('bip_header_radio_playing', 'true');
+    writePersistenceValue('bip_active_playlist_id', id);
+    writePersistenceValue('bip_header_radio_closed', 'false');
+    writePersistenceValue('bip_header_radio_playing', 'true');
 
     const selectedPl = playlists.find((p) => p.id === id);
     if (selectedPl) {
-      localStorage.setItem(
+      writePersistenceValue(
         'bip_header_radio_station',
         JSON.stringify({
           id: selectedPl.id,
@@ -347,6 +665,13 @@ export default function PlaylistPage() {
         })
       );
     }
+
+    persistPlaylistStateToNeon({
+      playlists,
+      activeId: id,
+      hubOptIn: true,
+    });
+    recordPlaylistInteraction('select_station', { station_id: id });
     window.dispatchEvent(new CustomEvent('bipRadioStateChanged'));
   };
 
@@ -356,13 +681,22 @@ export default function PlaylistPage() {
     const [movedItem] = updated.splice(draggedIndex, 1);
     updated.splice(targetIndex, 0, movedItem);
     setPlaylists(updated);
-    localStorage.setItem('bip_playlists_list', JSON.stringify(updated));
+    writePersistenceValue('bip_playlists_list', JSON.stringify(updated));
+    persistPlaylistStateToNeon({
+      playlists: updated,
+      activeId,
+      hubOptIn,
+    });
+    recordPlaylistInteraction('reorder_stations', {
+      from: draggedIndex,
+      to: targetIndex,
+    });
     setDraggedIndex(null);
   };
 
   const activeNames = playlists.map((p) => p.name);
   const availablePresets = ALL_PRESETS.filter((ap) => !activeNames.includes(ap.name));
-  const isClosed = localStorage.getItem('bip_header_radio_closed') === 'true';
+  const isClosed = readPersistenceValue('bip_header_radio_closed') === 'true';
   const showPlayerView = hubOptIn && !isConfigOpen && Boolean(activeStation);
 
   return (

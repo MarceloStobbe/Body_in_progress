@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+
 const EXERCISE_CATALOG = {
   Chest: [
     'Barbell Bench Press',
@@ -119,6 +121,75 @@ const EXERCISE_MEDIA_VARIANTS = {
     { fileName: 'dumbbell wrist curl peak.webp', maxH: '220px' },
   ],
 };
+
+const memoryStore = new Map();
+
+function isLocalTestMode() {
+  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
+    return false;
+  }
+  if (
+    import.meta.env.VITE_STORAGE_MODE === 'local' ||
+    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
+  ) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host.endsWith('.onrender.com')) return false;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    import.meta.env.DEV === true
+  );
+}
+
+function buildApiUrl(path) {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
+    return `${API_BASE_URL}${cleanPath.slice(4)}`;
+  }
+  return `${API_BASE_URL}${cleanPath}`;
+}
+
+function readPersistenceValue(key) {
+  if (isLocalTestMode()) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return memoryStore.get(key) ?? null;
+    }
+  }
+  return memoryStore.get(key) ?? null;
+}
+
+function writePersistenceValue(key, value) {
+  if (isLocalTestMode()) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch {
+      memoryStore.set(key, String(value));
+    }
+    return;
+  }
+  memoryStore.set(key, String(value));
+}
+
+function getAuthHeaders(includeJson = true) {
+  const token =
+    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
 
 function getExerciseMediaFiles(exerciseName) {
   if (!exerciseName) return [];
@@ -474,8 +545,9 @@ function BipSelect({ id, value, onChange, options, className = '', style }) {
 }
 
 function safeParseJson(key, fallback) {
+  if (!isLocalTestMode()) return fallback;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = readPersistenceValue(key);
     return raw ? JSON.parse(raw) : fallback;
   } catch {
     return fallback;
@@ -532,6 +604,7 @@ function buildCustomDraftRoutines(count, customRoutinesList) {
 }
 
 function getInitialCustomRoutines() {
+  if (!isLocalTestMode()) return [];
   const savedCustom = safeParseJson('bip_custom_routines_store', null);
   if (Array.isArray(savedCustom)) {
     return savedCustom;
@@ -541,14 +614,16 @@ function getInitialCustomRoutines() {
 }
 
 export default function WorkoutPage() {
-  const [isConfigured, setIsConfigured] = useState(
-    () => localStorage.getItem('workout_configured') === 'true'
+  const localMode = isLocalTestMode();
+
+  const [isConfigured, setIsConfigured] = useState(() =>
+    localMode ? readPersistenceValue('workout_configured') === 'true' : false
   );
-  const [hubOptIn, setHubOptIn] = useState(
-    () => localStorage.getItem('workout_hub_optin') === 'true'
+  const [hubOptIn, setHubOptIn] = useState(() =>
+    localMode ? readPersistenceValue('workout_hub_optin') === 'true' : false
   );
-  const [configOpen, setConfigOpen] = useState(
-    () => localStorage.getItem('workout_hub_optin') === 'true'
+  const [configOpen, setConfigOpen] = useState(() =>
+    localMode ? readPersistenceValue('workout_hub_optin') === 'true' : false
   );
 
   const [configMode, setConfigMode] = useState('custom');
@@ -629,23 +704,172 @@ export default function WorkoutPage() {
   const workoutIntervalRef = useRef(null);
   const restIntervalRef = useRef(null);
 
+  const recordWorkoutInteraction = useCallback(
+    (eventType, details = {}) => {
+      const entry = {
+        id: Date.now() + Math.random(),
+        type: eventType,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      if (localMode) {
+        try {
+          const prev = JSON.parse(readPersistenceValue('workout_interactions') || '[]');
+          const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
+          writePersistenceValue('workout_interactions', JSON.stringify(next));
+        } catch {
+        }
+        return;
+      }
+
+      fetch(buildApiUrl('/api/workout/interactions'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          event_type: eventType,
+          details,
+          occurred_at: entry.created_at,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  const syncWorkoutConfigToNeon = useCallback(
+    (payload) => {
+      if (localMode) return;
+      fetch(buildApiUrl('/api/workout/config'), {
+        method: 'PUT',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
+  const syncMuscleLogsToNeon = useCallback(
+    (nextLogs, nextPrs = null) => {
+      if (localMode) return;
+      fetch(buildApiUrl('/api/workout/logs'), {
+        method: 'PUT',
+        credentials: 'include',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          muscleLogs: nextLogs,
+          prs: nextPrs || undefined,
+        }),
+      }).catch(() => {});
+    },
+    [localMode]
+  );
+
   useEffect(() => {
+    if (localMode) return;
+
+    fetch(buildApiUrl('/api/workout/config'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const cfg = data.config || data;
+        const configuredVal = Boolean(cfg.configured ?? cfg.workout_configured);
+        const optInVal = Boolean(cfg.hubOptIn ?? cfg.workout_hub_optin ?? configuredVal);
+        const routinesList = Array.isArray(cfg.routines ?? cfg.savedRoutines)
+          ? cfg.routines ?? cfg.savedRoutines
+          : [];
+        const customStoreList = Array.isArray(cfg.customRoutinesStore ?? cfg.customRoutines)
+          ? cfg.customRoutinesStore ?? cfg.customRoutines
+          : routinesList;
+
+        setIsConfigured(configuredVal);
+        setHubOptIn(optInVal);
+        setConfigOpen(optInVal && !configuredVal);
+        setSavedRoutines(routinesList);
+        if (customStoreList.length > 0) {
+          setCustomRoutinesStore(customStoreList);
+          const count = Math.min(8, Math.max(1, customStoreList.length));
+          setRoutineCount(count);
+          setDraftRoutines(buildCustomDraftRoutines(count, customStoreList));
+        }
+      })
+      .catch(() => {});
+
+    fetch(buildApiUrl('/api/workout/logs'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const logsObj =
+          data.muscleLogs && typeof data.muscleLogs === 'object' ? data.muscleLogs : {};
+        const prsObj = data.prs && typeof data.prs === 'object' ? data.prs : {};
+        setMuscleLogs(logsObj);
+        setPrs(prsObj);
+      })
+      .catch(() => {});
+
+    fetch(buildApiUrl('/api/workout/media'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const mediaObj =
+          data.exerciseMedia && typeof data.exerciseMedia === 'object'
+            ? data.exerciseMedia
+            : data;
+        if (mediaObj && !Array.isArray(mediaObj)) {
+          setExerciseMedia(mediaObj);
+        }
+      })
+      .catch(() => {});
+  }, [localMode]);
+
+  useEffect(() => {
+    if (!localMode) return;
     const onStorage = () => {
-      const configured = localStorage.getItem('workout_configured') === 'true';
-      const optedIn = localStorage.getItem('workout_hub_optin') === 'true';
+      const configured = readPersistenceValue('workout_configured') === 'true';
+      const optedIn = readPersistenceValue('workout_hub_optin') === 'true';
       setIsConfigured(configured);
       setHubOptIn(optedIn);
       setConfigOpen(optedIn);
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
+  }, [localMode]);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
+    const onDocClick = (e) => {
+      const targetEl = e.target.closest('button, a, [role="button"]');
+      if (!targetEl) return;
+      const label =
+        targetEl.getAttribute('aria-label') ||
+        targetEl.getAttribute('title') ||
+        targetEl.id ||
+        (targetEl.textContent || '').trim().slice(0, 60);
+      recordWorkoutInteraction('click', {
+        element_id: targetEl.id || '',
+        label,
+      });
+    };
+
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+    document.addEventListener('click', onDocClick);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('click', onDocClick);
+    };
+  }, [recordWorkoutInteraction]);
 
   useEffect(() => {
     return () => {
@@ -704,10 +928,11 @@ export default function WorkoutPage() {
       osc.start();
       osc.stop(audioCtx.currentTime + 0.5);
     } catch {}
-    if (navigator.vibrate) {
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
       navigator.vibrate([200, 100, 200, 100, 400]);
     }
-  }, []);
+    recordWorkoutInteraction('rest_timer_completed');
+  }, [recordWorkoutInteraction]);
 
   useEffect(() => {
     if (!isRestRunning) {
@@ -757,19 +982,26 @@ export default function WorkoutPage() {
 
   const handleToggleHubOptIn = (checked) => {
     setHubOptIn(checked);
-    localStorage.setItem('workout_hub_optin', String(checked));
+    writePersistenceValue('workout_hub_optin', String(checked));
     setConfigOpen(checked);
     if (!checked) {
-      localStorage.setItem('workout_configured', 'false');
+      writePersistenceValue('workout_configured', 'false');
       setIsConfigured(false);
       setShowRoutinesList(false);
       setSessionActive(false);
       stopWorkoutTimer();
     }
+    syncWorkoutConfigToNeon({
+      configured: checked ? isConfigured : false,
+      hubOptIn: checked,
+      routines: savedRoutines,
+      customRoutinesStore,
+    });
+    recordWorkoutInteraction('toggle_workout_hub', { enabled: checked });
   };
 
   const handleOpenConfigHub = () => {
-    const currentCustom = getInitialCustomRoutines();
+    const currentCustom = localMode ? getInitialCustomRoutines() : customRoutinesStore;
     const count =
       currentCustom.length > 0 ? Math.min(8, Math.max(1, currentCustom.length)) : 3;
     setCustomRoutinesStore(currentCustom);
@@ -782,8 +1014,15 @@ export default function WorkoutPage() {
     stopWorkoutTimer();
     setHubOptIn(true);
     setConfigOpen(true);
-    localStorage.setItem('workout_hub_optin', 'true');
-    localStorage.setItem('workout_configured', 'false');
+    writePersistenceValue('workout_hub_optin', 'true');
+    writePersistenceValue('workout_configured', 'false');
+    syncWorkoutConfigToNeon({
+      configured: false,
+      hubOptIn: true,
+      routines: savedRoutines,
+      customRoutinesStore: currentCustom,
+    });
+    recordWorkoutInteraction('open_workout_configuration');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -795,12 +1034,14 @@ export default function WorkoutPage() {
     setConfigMode('custom');
     setRoutineCount(count);
     setDraftRoutines(buildCustomDraftRoutines(count, customRoutinesStore));
+    recordWorkoutInteraction('select_custom_routine_mode');
   };
 
   const handleRoutineCountChange = (newCount) => {
     const count = parseInt(newCount, 10) || 3;
     setRoutineCount(count);
     setDraftRoutines(buildCustomDraftRoutines(count, customRoutinesStore));
+    recordWorkoutInteraction('change_routine_count', { count });
   };
 
   const handleDraftRoutineNameChange = (routineIdx, value) => {
@@ -826,6 +1067,7 @@ export default function WorkoutPage() {
         };
       })
     );
+    recordWorkoutInteraction('add_body_area', { routine_index: routineIdx });
   };
 
   const handleRemoveBodyArea = (routineIdx, areaUid) => {
@@ -838,6 +1080,7 @@ export default function WorkoutPage() {
         };
       })
     );
+    recordWorkoutInteraction('remove_body_area', { routine_index: routineIdx });
   };
 
   const handleAreaMuscleChange = (routineIdx, areaUid, newMuscle) => {
@@ -919,6 +1162,11 @@ export default function WorkoutPage() {
       );
     }
 
+    recordWorkoutInteraction('add_custom_exercise', {
+      muscle_group: customExMuscle,
+      exercise_name: trimmed,
+    });
+
     if (addCustomExModalRef.current) {
       const inst = Modal.getInstance(addCustomExModalRef.current);
       if (inst) inst.hide();
@@ -943,9 +1191,22 @@ export default function WorkoutPage() {
         ...prev,
         [exName]: { ...(prev[exName] || {}), photo: dataUrlOrUrl },
       };
-      localStorage.setItem('bip_exercise_media', JSON.stringify(updated));
+      writePersistenceValue('bip_exercise_media', JSON.stringify(updated));
+      if (!localMode) {
+        fetch(buildApiUrl('/api/workout/media'), {
+          method: 'PUT',
+          credentials: 'include',
+          headers: getAuthHeaders(true),
+          body: JSON.stringify({
+            exerciseName: exName,
+            photo: dataUrlOrUrl,
+            exerciseMedia: updated,
+          }),
+        }).catch(() => {});
+      }
       return updated;
     });
+    recordWorkoutInteraction('save_exercise_photo', { exercise_name: exName });
     if (exerciseMediaModalRef.current) {
       const inst = Modal.getInstance(exerciseMediaModalRef.current);
       if (inst) inst.hide();
@@ -970,6 +1231,7 @@ export default function WorkoutPage() {
 
   const handleSaveWorkoutConfiguration = () => {
     let finalRoutines = [];
+    let nextCustomStore = customRoutinesStore;
     if (configMode === 'custom') {
       finalRoutines = draftRoutines.map((r, i) => {
         const fallbackName = DEFAULT_ROUTINE_NAMES[i] || `Workout ${i + 1}`;
@@ -987,21 +1249,35 @@ export default function WorkoutPage() {
         return { id: i + 1, name, selections };
       });
 
-      setCustomRoutinesStore(finalRoutines);
-      localStorage.setItem('bip_custom_routines_store', JSON.stringify(finalRoutines));
+      nextCustomStore = finalRoutines;
+      setCustomRoutinesStore(nextCustomStore);
+      writePersistenceValue('bip_custom_routines_store', JSON.stringify(nextCustomStore));
     } else {
       finalRoutines = JSON.parse(JSON.stringify(PRESET_ROUTINES_DATA[presetLevel] || []));
     }
 
-    localStorage.setItem('bip_custom_routines', JSON.stringify(finalRoutines));
-    localStorage.setItem('workout_configured', 'true');
-    localStorage.setItem('workout_hub_optin', 'true');
+    writePersistenceValue('bip_custom_routines', JSON.stringify(finalRoutines));
+    writePersistenceValue('workout_configured', 'true');
+    writePersistenceValue('workout_hub_optin', 'true');
 
     setSavedRoutines(finalRoutines);
     setIsConfigured(true);
     setHubOptIn(true);
     setConfigOpen(false);
     setShowRoutinesList(false);
+
+    syncWorkoutConfigToNeon({
+      configured: true,
+      hubOptIn: true,
+      mode: configMode,
+      presetLevel: configMode === 'preset' ? presetLevel : null,
+      routines: finalRoutines,
+      customRoutinesStore: nextCustomStore,
+    });
+    recordWorkoutInteraction('save_workout_configuration', {
+      mode: configMode,
+      routines_count: finalRoutines.length,
+    });
   };
 
   const getExerciseWeightStats = useCallback(
@@ -1070,6 +1346,7 @@ export default function WorkoutPage() {
     setSessionActive(true);
     setShowRoutinesList(false);
     startWorkoutTimer();
+    recordWorkoutInteraction('start_workout_session', { routine_name: routineName });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1078,6 +1355,7 @@ export default function WorkoutPage() {
       ...prev,
       [globalIdx]: [...(prev[globalIdx] || []), { kg: '', reps: '' }],
     }));
+    recordWorkoutInteraction('add_session_set', { exercise_index: globalIdx });
   };
 
   const handleSetFieldChange = (globalIdx, setIdx, field, value) => {
@@ -1132,18 +1410,27 @@ export default function WorkoutPage() {
     });
     setSessionSetsState(nextSetsMap);
     setSavedExerciseKeys(nextSavedMap);
+    recordWorkoutInteraction('add_live_session_exercise', {
+      muscle_group: liveMuscle,
+      exercise_name: liveExercise,
+    });
   };
 
   const handleRemoveExerciseFromActiveSession = (sIdx, eIdx) => {
     const updated = JSON.parse(JSON.stringify(activeSelections));
+    const removedEx = updated[sIdx]?.selectedExercises?.[eIdx];
     updated[sIdx].selectedExercises.splice(eIdx, 1);
     if (updated[sIdx].selectedExercises.length === 0) {
       updated.splice(sIdx, 1);
     }
     setActiveSelections(updated);
+    recordWorkoutInteraction('remove_live_session_exercise', { exercise_name: removedEx || '' });
   };
 
   const persistWorkoutEntry = (dateStr, muscleGroup, exerciseName, setsData) => {
+    let nextLogsSnapshot = muscleLogs;
+    let nextPrsSnapshot = prs;
+
     setMuscleLogs((prev) => {
       const next = JSON.parse(JSON.stringify(prev || {}));
       if (!next[muscleGroup]) next[muscleGroup] = [];
@@ -1158,7 +1445,8 @@ export default function WorkoutPage() {
       } else {
         dayLog.exercises.push({ name: exerciseName, sets: setsData });
       }
-      localStorage.setItem('bip_muscle_logs', JSON.stringify(next));
+      nextLogsSnapshot = next;
+      writePersistenceValue('bip_muscle_logs', JSON.stringify(next));
       return next;
     });
 
@@ -1175,11 +1463,15 @@ export default function WorkoutPage() {
           ...prev,
           [exerciseName]: { maxKg, max1RM, date: dateStr },
         };
-        localStorage.setItem('bip_workout_prs', JSON.stringify(updatedPrs));
+        nextPrsSnapshot = updatedPrs;
+        writePersistenceValue('bip_workout_prs', JSON.stringify(updatedPrs));
         return updatedPrs;
       }
+      nextPrsSnapshot = prev;
       return prev;
     });
+
+    syncMuscleLogsToNeon(nextLogsSnapshot, nextPrsSnapshot);
   };
 
   const handleSaveExerciseSets = (globalIdx, muscleGroup, exerciseName) => {
@@ -1207,6 +1499,12 @@ export default function WorkoutPage() {
 
     const todayDate = new Date().toISOString().split('T')[0];
     persistWorkoutEntry(todayDate, muscleGroup, exerciseName, setsData);
+    recordWorkoutInteraction('save_exercise_sets', {
+      date: todayDate,
+      muscle_group: muscleGroup,
+      exercise_name: exerciseName,
+      sets_count: setsData.length,
+    });
   };
 
   const handleCancelWorkoutSession = () => {
@@ -1218,20 +1516,33 @@ export default function WorkoutPage() {
     setSavedExerciseKeys({});
     setIsRestRunning(false);
     setRestSeconds(restTargetSeconds);
+    recordWorkoutInteraction('cancel_workout_session');
   };
 
   const handleFinalizeWorkoutLog = () => {
     hideBipModal();
+    let updatedRoutines = savedRoutines;
     if (savedRoutines.length > 1 && activeRoutineName) {
       const index = savedRoutines.findIndex((r) => r.name === activeRoutineName);
       if (index >= 0) {
         const updated = [...savedRoutines];
         const [finished] = updated.splice(index, 1);
         updated.push(finished);
+        updatedRoutines = updated;
         setSavedRoutines(updated);
-        localStorage.setItem('bip_custom_routines', JSON.stringify(updated));
+        writePersistenceValue('bip_custom_routines', JSON.stringify(updated));
       }
     }
+    syncWorkoutConfigToNeon({
+      configured: true,
+      hubOptIn: true,
+      routines: updatedRoutines,
+      customRoutinesStore,
+    });
+    recordWorkoutInteraction('finish_workout_session', {
+      routine_name: activeRoutineName,
+      duration_seconds: workoutSeconds,
+    });
     handleCancelWorkoutSession();
     showBipModal(
       'Success',
@@ -1270,6 +1581,7 @@ export default function WorkoutPage() {
       }
     });
     setEditDayExercises(items);
+    recordWorkoutInteraction('view_history_workout_log', { date: dateStr });
   };
 
   const handleOpenNewLogDate = () => {
@@ -1366,7 +1678,9 @@ export default function WorkoutPage() {
     });
 
     setMuscleLogs(nextLogs);
-    localStorage.setItem('bip_muscle_logs', JSON.stringify(nextLogs));
+    writePersistenceValue('bip_muscle_logs', JSON.stringify(nextLogs));
+    syncMuscleLogsToNeon(nextLogs);
+    recordWorkoutInteraction('save_edited_workout_log', { date: editingDate });
     setEditingDate(null);
     setEditDayExercises([]);
     showBipModal('Success', 'Workout log updated successfully!');
@@ -1374,13 +1688,22 @@ export default function WorkoutPage() {
 
   const handleDeleteEntireWorkoutDayLog = () => {
     if (!editingDate) return;
+    const targetDate = editingDate;
     const nextLogs = JSON.parse(JSON.stringify(muscleLogs || {}));
     Object.keys(nextLogs).forEach((mg) => {
-      nextLogs[mg] = (nextLogs[mg] || []).filter((l) => l.date !== editingDate);
+      nextLogs[mg] = (nextLogs[mg] || []).filter((l) => l.date !== targetDate);
     });
     setMuscleLogs(nextLogs);
-    localStorage.setItem('bip_muscle_logs', JSON.stringify(nextLogs));
-    setExtraLogDates((prev) => prev.filter((d) => d !== editingDate));
+    writePersistenceValue('bip_muscle_logs', JSON.stringify(nextLogs));
+    if (!localMode) {
+      fetch(buildApiUrl(`/api/workout/logs/${encodeURIComponent(targetDate)}`), {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(false),
+      }).catch(() => {});
+    }
+    recordWorkoutInteraction('delete_workout_log', { date: targetDate });
+    setExtraLogDates((prev) => prev.filter((d) => d !== targetDate));
     setEditingDate(null);
     setEditDayExercises([]);
     showBipModal('Success', 'Workout log deleted successfully!');
