@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
-const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
+import {
+  API_ORIGIN,
+  buildApiUrl,
+  getAuthHeaders,
+  isLocalRuntime,
+} from '../api/client';
 
 const DEFAULT_ACCENT = 'default';
 const DEFAULT_ACCENT_HEX = '#82764f';
@@ -17,85 +20,37 @@ const ACCENT_THEMES = [
   { name: 'electric-blue', label: 'Electric Blue', color: '#00E5FF' },
 ];
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
 function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
+  try {
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
     }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memoryStore.get(key) ?? null;
 }
 
 function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
     }
-    return;
-  }
-  memoryStore.set(key, String(value));
+  } catch {}
 }
 
 function removePersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.removeItem(key);
-    } catch {
-      memoryStore.delete(key);
+    } else {
+      sessionStorage.removeItem(key);
+      localStorage.removeItem(key);
     }
-    return;
-  }
-  memoryStore.delete(key);
-}
-
-function getAuthHeaders(includeJson = true) {
-  const token =
-    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
-  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
+  } catch {}
 }
 
 function getUserAccentStorageKey(user) {
@@ -107,7 +62,7 @@ function getUserAccentStorageKey(user) {
 }
 
 export function getSavedUserAccent(user) {
-  if (!isLocalTestMode()) {
+  if (!isLocalRuntime()) {
     return readPersistenceValue(getUserAccentStorageKey(user)) || DEFAULT_ACCENT;
   }
   const userKey = getUserAccentStorageKey(user);
@@ -126,7 +81,7 @@ export function saveUserAccent(user, accentName) {
     removePersistenceValue('BIP_last_user_accent');
   } else {
     writePersistenceValue(userKey, normalized);
-    if (isLocalTestMode()) {
+    if (isLocalRuntime()) {
       writePersistenceValue('BIP_last_user_accent', normalized);
     }
   }
@@ -155,7 +110,7 @@ function readRadioStation() {
 }
 
 export default function Layout({ children }) {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
   const auth = useAuth?.() || {};
   const user = auth.user ?? null;
   const logout = typeof auth.logout === 'function' ? auth.logout : () => {};
@@ -168,8 +123,8 @@ export default function Layout({ children }) {
   const isPublicOrAuthRoute =
     location.pathname === '/' || location.pathname === '/login';
 
-  const [theme, setTheme] = useState(() =>
-    localMode ? readPersistenceValue('BIP_theme') || 'dark' : 'dark'
+  const [theme, setTheme] = useState(
+    () => readPersistenceValue('BIP_theme') || 'dark'
   );
   const [accent, setAccent] = useState(() =>
     isAuthenticated ? getSavedUserAccent(user) : DEFAULT_ACCENT
@@ -183,14 +138,12 @@ export default function Layout({ children }) {
   const accentDropdownRef = useRef(null);
   const userDropdownRef = useRef(null);
 
-  const [radioStation, setRadioStation] = useState(() =>
-    localMode ? readRadioStation() : null
+  const [radioStation, setRadioStation] = useState(() => readRadioStation());
+  const [radioClosed, setRadioClosed] = useState(
+    () => readPersistenceValue('bip_header_radio_closed') === 'true'
   );
-  const [radioClosed, setRadioClosed] = useState(() =>
-    localMode ? readPersistenceValue('bip_header_radio_closed') === 'true' : true
-  );
-  const [radioPlaying, setRadioPlaying] = useState(() =>
-    localMode ? readPersistenceValue('bip_header_radio_playing') === 'true' : false
+  const [radioPlaying, setRadioPlaying] = useState(
+    () => readPersistenceValue('bip_header_radio_playing') === 'true'
   );
 
   const audioRef = useRef(null);
@@ -498,7 +451,7 @@ export default function Layout({ children }) {
       setRadioClosed(false);
       setRadioPlaying(true);
       if (radioStation?.stream && audioRef.current) {
-        if (audioEl.src !== radioStation.stream) {
+        if (audioRef.current.src !== radioStation.stream) {
           audioRef.current.src = radioStation.stream;
         }
         audioRef.current.play().catch(() => {});

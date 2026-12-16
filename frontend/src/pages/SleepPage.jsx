@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
-
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+import {
+  buildApiUrl,
+  getAuthHeaders,
+  isLocalRuntime,
+} from '../api/client';
 
 const TIME_OPTIONS_AM_PM = [
   '12:00 AM', '01:00 AM', '02:00 AM', '03:00 AM', '04:00 AM', '05:00 AM',
@@ -37,85 +40,37 @@ const SLEEP_HOUR_OPTIONS = Array.from({ length: 289 }, (_, i) => {
   };
 });
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
 function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
+  try {
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
     }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memoryStore.get(key) ?? null;
 }
 
 function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
     }
-    return;
-  }
-  memoryStore.set(key, String(value));
+  } catch {}
 }
 
 function removePersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.removeItem(key);
-    } catch {
-      memoryStore.delete(key);
+    } else {
+      sessionStorage.removeItem(key);
+      localStorage.removeItem(key);
     }
-    return;
-  }
-  memoryStore.delete(key);
-}
-
-function getAuthHeaders(includeJson = true) {
-  const token =
-    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
-  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
+  } catch {}
 }
 
 function formatHoursToDisplay(totalHours) {
@@ -161,7 +116,6 @@ function convertTo24Hour(timeStr) {
 }
 
 function readSleepHistory() {
-  if (!isLocalTestMode()) return [];
   try {
     const parsed = JSON.parse(readPersistenceValue('sleep_metrics_history') || '[]');
     return Array.isArray(parsed) ? parsed : [];
@@ -298,39 +252,37 @@ function AccentOptionPicker({
 }
 
 export default function SleepPage() {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
   const defaultHoursValue = SLEEP_HOUR_OPTIONS[96]?.value ?? 8;
 
-  const [isConfigured, setIsConfigured] = useState(() =>
-    localMode ? readPersistenceValue('sleep_configured') === 'true' : false
+  const [isConfigured, setIsConfigured] = useState(
+    () => readPersistenceValue('sleep_configured') === 'true'
   );
   const [hubOptIn, setHubOptIn] = useState(() => {
-    if (!localMode) return false;
     if (readPersistenceValue('sleep_configured') !== 'true') return false;
     return readPersistenceValue('sleep_hub_optin') !== 'false';
   });
   const [hubContentOpen, setHubContentOpen] = useState(false);
 
   const [targetGoal, setTargetGoal] = useState(() => {
-    if (!localMode) return defaultHoursValue;
     const saved = readPersistenceValue('sleep_target_goal');
     return saved !== null && saved !== '' ? parseFloat(saved) : defaultHoursValue;
   });
-  const [checkinTime, setCheckinTime] = useState(() =>
-    localMode ? readPersistenceValue('sleep_checkin_time') || '' : ''
+  const [checkinTime, setCheckinTime] = useState(
+    () => readPersistenceValue('sleep_checkin_time') || ''
   );
 
   const [sleepLogHours, setSleepLogHours] = useState(defaultHoursValue);
   const [wakeStatusSelection, setWakeStatusSelection] = useState('Energized & Disposed');
 
-  const [consumedToday, setConsumedToday] = useState(() =>
-    localMode ? readPersistenceValue('sleep_consumed_today') : null
+  const [consumedToday, setConsumedToday] = useState(
+    () => readPersistenceValue('sleep_consumed_today')
   );
-  const [wakeStatusToday, setWakeStatusToday] = useState(() =>
-    localMode ? readPersistenceValue('wake_status_today') || 'Rested & Good' : 'Rested & Good'
+  const [wakeStatusToday, setWakeStatusToday] = useState(
+    () => readPersistenceValue('wake_status_today') || 'Rested & Good'
   );
-  const [wakeQualityScore, setWakeQualityScore] = useState(() =>
-    localMode ? parseInt(readPersistenceValue('wake_quality_score') || '85', 10) : 85
+  const [wakeQualityScore, setWakeQualityScore] = useState(
+    () => parseInt(readPersistenceValue('wake_quality_score') || '85', 10)
   );
 
   const [editingSleep, setEditingSleep] = useState(false);
@@ -383,8 +335,7 @@ export default function SleepPage() {
           const prev = JSON.parse(readPersistenceValue('sleep_interactions') || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
           writePersistenceValue('sleep_interactions', JSON.stringify(next));
-        } catch {
-        }
+        } catch {}
         return;
       }
 
@@ -456,10 +407,14 @@ export default function SleepPage() {
 
         setIsConfigured(configuredVal);
         setHubOptIn(optInVal);
+        writePersistenceValue('sleep_configured', String(configuredVal));
+        writePersistenceValue('sleep_hub_optin', String(optInVal));
         if (!Number.isNaN(goalVal) && goalVal > 0) {
           setTargetGoal(goalVal);
+          writePersistenceValue('sleep_target_goal', String(goalVal));
         }
         setCheckinTime(timeVal);
+        writePersistenceValue('sleep_checkin_time', timeVal);
       })
       .catch(() => {});
 
@@ -480,15 +435,21 @@ export default function SleepPage() {
           : [];
         const sorted = [...list].sort((a, b) => new Date(a.date) - new Date(b.date));
         setHistory(sorted);
+        writePersistenceValue('sleep_metrics_history', JSON.stringify(sorted));
 
         const todayIso = getLocalIsoDate();
         const todayEntry = sorted.find((item) => item.date === todayIso);
         if (todayEntry) {
-          setConsumedToday(String(todayEntry.hours));
-          setWakeStatusToday(todayEntry.status || 'Rested & Good');
-          setWakeQualityScore(
-            todayEntry.quality ?? getQualityScoreFromStatus(todayEntry.status || 'Rested & Good')
-          );
+          const hrsStr = String(todayEntry.hours);
+          const statusStr = todayEntry.status || 'Rested & Good';
+          const qualNum =
+            todayEntry.quality ?? getQualityScoreFromStatus(statusStr);
+          setConsumedToday(hrsStr);
+          setWakeStatusToday(statusStr);
+          setWakeQualityScore(qualNum);
+          writePersistenceValue('sleep_consumed_today', hrsStr);
+          writePersistenceValue('wake_status_today', statusStr);
+          writePersistenceValue('wake_quality_score', String(qualNum));
         }
       })
       .catch(() => {});
@@ -548,25 +509,19 @@ export default function SleepPage() {
           next.push(entry);
         }
         next.sort((a, b) => new Date(a.date) - new Date(b.date));
-        if (localMode) {
-          writePersistenceValue('sleep_metrics_history', JSON.stringify(next));
-        }
+        writePersistenceValue('sleep_metrics_history', JSON.stringify(next));
         return next;
       });
     },
-    [localMode]
+    []
   );
 
   const checkSleepReminders = useCallback(() => {
-    const isCfg = localMode ? readPersistenceValue('sleep_configured') === 'true' : isConfigured;
+    const isCfg = readPersistenceValue('sleep_configured') === 'true' || isConfigured;
     if (!isCfg) return;
 
-    const savedCheckin = localMode
-      ? readPersistenceValue('sleep_checkin_time')
-      : checkinTime;
-    const triggeredToday = localMode
-      ? readPersistenceValue('sleep_checkin_triggered_today')
-      : readPersistenceValue('sleep_checkin_triggered_today');
+    const savedCheckin = readPersistenceValue('sleep_checkin_time') || checkinTime;
+    const triggeredToday = readPersistenceValue('sleep_checkin_triggered_today');
 
     if (savedCheckin && savedCheckin !== '' && triggeredToday !== 'true') {
       const now = new Date();
@@ -582,7 +537,7 @@ export default function SleepPage() {
         }
       }
     }
-  }, [localMode, isConfigured, checkinTime, openCheckinModal]);
+  }, [isConfigured, checkinTime, openCheckinModal]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.Notification && Notification.permission !== 'granted') {
@@ -592,18 +547,16 @@ export default function SleepPage() {
     const todayStr = new Date().toDateString();
     const lastLogDate = readPersistenceValue('sleep_last_log_date');
     if (lastLogDate && lastLogDate !== todayStr) {
-      if (localMode) {
-        removePersistenceValue('sleep_consumed_today');
-        removePersistenceValue('wake_status_today');
-        removePersistenceValue('wake_quality_score');
-      }
+      removePersistenceValue('sleep_consumed_today');
+      removePersistenceValue('wake_status_today');
+      removePersistenceValue('wake_quality_score');
       removePersistenceValue('sleep_checkin_triggered_today');
       setConsumedToday(null);
       recordSleepInteraction('new_day_reset', { date: todayStr });
     }
     writePersistenceValue('sleep_last_log_date', todayStr);
 
-    if (localMode && readPersistenceValue('sleep_configured') !== 'true') {
+    if (readPersistenceValue('sleep_configured') !== 'true') {
       writePersistenceValue('sleep_hub_optin', 'false');
     }
 
@@ -642,7 +595,7 @@ export default function SleepPage() {
       window.removeEventListener('resize', measureSvgs);
       document.removeEventListener('click', handleClick);
     };
-  }, [checkSleepReminders, localMode, recordSleepInteraction]);
+  }, [checkSleepReminders, recordSleepInteraction]);
 
   useEffect(() => {
     if (sleepTrendSvgRef.current && sleepTrendSvgRef.current.clientWidth > 0) {
@@ -910,9 +863,7 @@ export default function SleepPage() {
 
     setHistory((prev) => {
       const next = prev.filter((item) => item.date !== targetDate);
-      if (localMode) {
-        writePersistenceValue('sleep_metrics_history', JSON.stringify(next));
-      }
+      writePersistenceValue('sleep_metrics_history', JSON.stringify(next));
       return next;
     });
 

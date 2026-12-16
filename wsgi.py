@@ -1,15 +1,16 @@
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from backend import create_app, db
 
 app = create_app()
 
 
 def _is_production_runtime():
-    if os.environ.get("STORAGE_MODE", "").strip().lower() == "neon":
+    mode = os.environ.get("STORAGE_MODE", "").strip().lower()
+    if mode == "neon":
         return True
-    if os.environ.get("STORAGE_MODE", "").strip().lower() == "local":
+    if mode == "local":
         return False
     return bool(
         os.environ.get("RENDER")
@@ -31,7 +32,7 @@ def _record_wsgi_boot():
                 details_json=json.dumps({
                     "target": "neon" if _is_production_runtime() else "local",
                 }),
-                occurred_at=datetime.utcnow(),
+                occurred_at=datetime.now(timezone.utc).replace(tzinfo=None),
             )
             db.session.add(entry)
             db.session.commit()

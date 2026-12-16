@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
-
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+import {
+  buildApiUrl,
+  getAuthHeaders,
+  isLocalRuntime,
+} from '../api/client';
 
 const BODY_METRICS_KEYS = [
   'Weight',
@@ -43,73 +46,26 @@ const LEGS_OPTIONS = [
   { value: 'LeftCalf', label: 'Left Calf' },
 ];
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
 function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
+  try {
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
     }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memoryStore.get(key) ?? null;
 }
 
 function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
     }
-    return;
-  }
-  memoryStore.set(key, String(value));
-}
-
-function getAuthHeaders(includeJson = true) {
-  const token =
-    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
-  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
+  } catch {}
 }
 
 function createEmptyFormState(latestWeight = '', latestHeight = '') {
@@ -133,7 +89,6 @@ function createEmptyFormState(latestWeight = '', latestHeight = '') {
 }
 
 function safeParseJson(key, fallback) {
-  if (!isLocalTestMode()) return fallback;
   try {
     const raw = readPersistenceValue(key);
     return raw ? JSON.parse(raw) : fallback;
@@ -332,15 +287,14 @@ function AccentOptionPicker({
 }
 
 export default function BodyPage() {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
   const initialHistory = useMemo(() => safeParseJson('body_metrics_history', []), []);
   const initialWH = useMemo(() => getLatestWeightAndHeight(initialHistory), [initialHistory]);
 
-  const [isConfigured, setIsConfigured] = useState(() =>
-    localMode ? readPersistenceValue('body_configured') === 'true' : false
+  const [isConfigured, setIsConfigured] = useState(
+    () => readPersistenceValue('body_configured') === 'true'
   );
   const [hubOptIn, setHubOptIn] = useState(() => {
-    if (!localMode) return false;
     if (readPersistenceValue('body_configured') !== 'true') return false;
     return readPersistenceValue('body_hub_optin') !== 'false';
   });
@@ -388,8 +342,7 @@ export default function BodyPage() {
           const prev = JSON.parse(readPersistenceValue('body_interactions') || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
           writePersistenceValue('body_interactions', JSON.stringify(next));
-        } catch {
-        }
+        } catch {}
         return;
       }
 
@@ -449,12 +402,15 @@ export default function BodyPage() {
             (a, b) => new Date(a.date) - new Date(b.date)
           );
           setHistory(sorted);
+          writePersistenceValue('body_metrics_history', JSON.stringify(sorted));
         }
         if (typeof resolved.isConfigured === 'boolean') {
           setIsConfigured(resolved.isConfigured);
+          writePersistenceValue('body_configured', String(resolved.isConfigured));
         }
         if (typeof resolved.hubOptIn === 'boolean') {
           setHubOptIn(resolved.hubOptIn);
+          writePersistenceValue('body_hub_optin', String(resolved.hubOptIn));
         }
         if (resolved.trunkMetric) setTrunkMetric(resolved.trunkMetric);
         if (resolved.armsMetric) setArmsMetric(resolved.armsMetric);
@@ -514,10 +470,9 @@ export default function BodyPage() {
       setHistoryListOpen(false);
       setAddLogFormOpen(false);
       setEditingDate(null);
-      if (localMode) {
-        writePersistenceValue('body_hub_optin', 'false');
-        writePersistenceValue('body_configured', 'false');
-      } else {
+      writePersistenceValue('body_hub_optin', 'false');
+      writePersistenceValue('body_configured', 'false');
+      if (!localMode) {
         persistBodyStateToNeon({
           hubOptIn: false,
           isConfigured: false,
@@ -531,9 +486,8 @@ export default function BodyPage() {
         Weight: prev.Weight || (weight !== '' ? String(weight) : ''),
         Height: prev.Height || (height !== '' ? String(height) : ''),
       }));
-      if (localMode) {
-        writePersistenceValue('body_hub_optin', 'true');
-      } else {
+      writePersistenceValue('body_hub_optin', 'true');
+      if (!localMode) {
         persistBodyStateToNeon({
           hubOptIn: true,
           isConfigured,
@@ -563,9 +517,7 @@ export default function BodyPage() {
     setHubOptIn(true);
     setConfigOpen(true);
     recordBodyInteraction('open_configuration_hub');
-    if (localMode) {
-      writePersistenceValue('body_hub_optin', 'true');
-    }
+    writePersistenceValue('body_hub_optin', 'true');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -625,11 +577,11 @@ export default function BodyPage() {
 
     nextHistory.sort((a, b) => new Date(a.date) - new Date(b.date));
 
-    if (localMode) {
-      writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
-      writePersistenceValue('body_configured', 'true');
-      writePersistenceValue('body_hub_optin', 'true');
-    } else {
+    writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
+    writePersistenceValue('body_configured', 'true');
+    writePersistenceValue('body_hub_optin', 'true');
+
+    if (!localMode) {
       persistBodyStateToNeon({
         history: nextHistory,
         isConfigured: true,
@@ -723,9 +675,9 @@ export default function BodyPage() {
       (a, b) => new Date(a.date) - new Date(b.date)
     );
 
-    if (localMode) {
-      writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
-    } else {
+    writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
+
+    if (!localMode) {
       persistBodyStateToNeon({
         history: nextHistory,
         isConfigured: true,
@@ -797,9 +749,9 @@ export default function BodyPage() {
     const nextHistory = [...history];
     nextHistory[idx] = updatedEntry;
 
-    if (localMode) {
-      writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
-    } else {
+    writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
+
+    if (!localMode) {
       persistBodyStateToNeon({
         history: nextHistory,
         isConfigured: true,
@@ -826,9 +778,9 @@ export default function BodyPage() {
     const targetDate = pendingDeleteDate;
     const nextHistory = history.filter((item) => item.date !== targetDate);
 
-    if (localMode) {
-      writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
-    } else {
+    writePersistenceValue('body_metrics_history', JSON.stringify(nextHistory));
+
+    if (!localMode) {
       persistBodyStateToNeon({
         history: nextHistory,
         isConfigured: true,

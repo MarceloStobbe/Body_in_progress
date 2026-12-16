@@ -1,93 +1,57 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
+import { useAuth } from '../context/AuthContext';
+import {
+  buildApiUrl,
+  getAuthHeaders,
+  isLocalRuntime,
+} from '../api/client';
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
-const API_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
+const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000/api').replace(
+  /\/api\/?$/,
+  ''
+);
 const STORY_TTL_MS = 24 * 60 * 60 * 1000;
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
 function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
+  try {
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
     }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memoryStore.get(key) ?? null;
 }
 
 function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
     }
-    return;
-  }
-  memoryStore.set(key, String(value));
+  } catch {}
 }
 
 function removePersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      memoryStore.delete(key);
-    }
-    return;
-  }
-  memoryStore.delete(key);
-}
-
-function getAuthHeaders(includeJson = true) {
-  const token =
-    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
-  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
-}
-
-function getAccountScopeKey() {
   try {
+    localStorage.removeItem(key);
+    sessionStorage.removeItem(key);
+  } catch {}
+}
+
+function getAccountScopeKey(authUser = null) {
+  try {
+    if (authUser?.email) {
+      return (
+        String(authUser.email)
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, '_') || 'guest'
+      );
+    }
     const profileObj = JSON.parse(readPersistenceValue('bip_user_profile') || 'null');
     if (profileObj?.email) {
       return (
@@ -110,19 +74,22 @@ function getAccountScopeKey() {
   return String(raw).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'guest';
 }
 
-function resolveMediaSrc(rawUrl) {
+function resolveMediaSrc(rawUrl, folder = 'bip_media') {
   if (!rawUrl) return '';
+  const clean = String(rawUrl).trim();
+  if (!clean) return '';
   if (
-    rawUrl.startsWith('data:') ||
-    rawUrl.startsWith('blob:') ||
-    rawUrl.startsWith('http://') ||
-    rawUrl.startsWith('https://') ||
-    rawUrl.startsWith('/')
+    clean.startsWith('data:') ||
+    clean.startsWith('blob:') ||
+    clean.startsWith('http://') ||
+    clean.startsWith('https://') ||
+    clean.startsWith('/')
   ) {
-    return rawUrl;
+    return clean;
   }
-  const baseOrigin = API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '');
-  return `${baseOrigin}/static/uploads/bip_media/${rawUrl}`;
+  const baseOrigin =
+    API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '');
+  return `${baseOrigin}/static/uploads/${folder}/${clean}`;
 }
 
 function parseStoryTimestamp(story) {
@@ -235,22 +202,86 @@ function readStoredObject(key, fallbackObj) {
   return fallbackObj;
 }
 
-function readActiveProfile() {
+function readActiveProfile(authUser = null) {
+  let stored = {};
   try {
     const parsed = JSON.parse(readPersistenceValue('bip_user_profile') || 'null');
-    if (parsed && typeof parsed === 'object') return parsed;
+    if (parsed && typeof parsed === 'object') stored = parsed;
   } catch {
-    return {};
+    stored = {};
   }
-  return {};
+
+  const email = String(authUser?.email || stored?.email || '').trim().toLowerCase();
+  let scoped = {};
+  if (email) {
+    try {
+      const parsedScoped = JSON.parse(readPersistenceValue(`bip_profile_${email}`) || 'null');
+      if (parsedScoped && typeof parsedScoped === 'object') scoped = parsedScoped;
+    } catch {
+      scoped = {};
+    }
+  }
+
+  const resolvedName =
+    authUser?.name ||
+    stored?.name ||
+    scoped?.name ||
+    readPersistenceValue('bip_user_name') ||
+    (typeof window !== 'undefined' ? window.currentUserName : '') ||
+    '';
+
+  const resolvedUsername =
+    authUser?.bip_username ||
+    authUser?.bipUsername ||
+    stored?.bip_username ||
+    stored?.bipUsername ||
+    scoped?.bip_username ||
+    scoped?.bipUsername ||
+    '';
+
+  const photoCandidates = [
+    authUser?.profile_photo,
+    authUser?.profilePhoto,
+    stored?.profile_photo,
+    stored?.profilePhoto,
+    scoped?.profile_photo,
+    scoped?.profilePhoto,
+    readPersistenceValue('bip_user_profile_photo') || '',
+    typeof window !== 'undefined' ? window.userProfilePhotoUrl || '' : '',
+  ].filter(Boolean);
+
+  const dataUrlPhoto = photoCandidates.find((p) => String(p).startsWith('data:'));
+  const resolvedPhoto = dataUrlPhoto || photoCandidates[0] || '';
+
+  return {
+    ...scoped,
+    ...stored,
+    ...(authUser || {}),
+    email,
+    name: resolvedName,
+    bip_username: resolvedUsername,
+    profile_photo: resolvedPhoto,
+    profilePhoto: resolvedPhoto,
+  };
 }
 
 export default function BipPage() {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
+  const { user: authUser, login } = useAuth() || {};
+
   const [theme, setTheme] = useState(() => readActiveTheme());
-  const [accountKey, setAccountKey] = useState(() => getAccountScopeKey());
-  const [profileSnapshot, setProfileSnapshot] = useState(() => readActiveProfile());
+  const [accountKey, setAccountKey] = useState(() => getAccountScopeKey(authUser));
+  const [profileSnapshot, setProfileSnapshot] = useState(() => readActiveProfile(authUser));
   const [avatarLoadError, setAvatarLoadError] = useState(false);
+
+  useEffect(() => {
+    setProfileSnapshot((prev) => {
+      const next = readActiveProfile(authUser);
+      return { ...prev, ...next };
+    });
+    const nextKey = getAccountScopeKey(authUser);
+    setAccountKey((prev) => (prev === nextKey ? prev : nextKey));
+  }, [authUser]);
 
   useEffect(() => {
     setTheme(readActiveTheme());
@@ -263,9 +294,9 @@ export default function BipPage() {
     });
 
     const syncAccount = () => {
-      const nextKey = getAccountScopeKey();
+      const nextKey = getAccountScopeKey(authUser);
       setAccountKey((prev) => (prev === nextKey ? prev : nextKey));
-      setProfileSnapshot(readActiveProfile());
+      setProfileSnapshot(readActiveProfile(authUser));
     };
 
     window.addEventListener('storage', syncAccount);
@@ -278,7 +309,44 @@ export default function BipPage() {
       window.removeEventListener('bipProfileUpdated', syncAccount);
       clearInterval(interval);
     };
-  }, []);
+  }, [authUser]);
+
+  useEffect(() => {
+    const emailParam = profileSnapshot?.email
+      ? `?email=${encodeURIComponent(profileSnapshot.email)}`
+      : '';
+    fetch(buildApiUrl(`/api/profile${emailParam}`), {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const p = data.profile || data.user || data;
+        if (!p || typeof p !== 'object') return;
+        const merged = readActiveProfile({
+          ...profileSnapshot,
+          ...p,
+          profile_photo:
+            p.profile_photo ||
+            p.profilePhoto ||
+            profileSnapshot?.profile_photo ||
+            '',
+        });
+        setProfileSnapshot(merged);
+        if (merged.profile_photo) {
+          writePersistenceValue('bip_user_profile_photo', merged.profile_photo);
+          if (typeof window !== 'undefined') {
+            window.userProfilePhotoUrl = merged.profile_photo;
+          }
+        }
+        if (typeof login === 'function' && (merged.email || merged.name)) {
+          login({ user: merged });
+        }
+      })
+      .catch(() => {});
+  }, [profileSnapshot?.email, accountKey]);
 
   const isLight = theme === 'light';
 
@@ -288,21 +356,29 @@ export default function BipPage() {
       profileSnapshot?.bipUsername ||
       profileSnapshot?.username ||
       profileSnapshot?.name ||
+      (profileSnapshot?.email ? profileSnapshot.email.split('@')[0] : '') ||
       '';
     return String(raw).trim() || 'User';
   }, [profileSnapshot, accountKey]);
 
   const currentUserInitial = useMemo(() => {
-    const letter = currentUserHandle.trim().charAt(0);
+    const sourceName =
+      profileSnapshot?.name ||
+      profileSnapshot?.bip_username ||
+      profileSnapshot?.bipUsername ||
+      profileSnapshot?.username ||
+      (profileSnapshot?.email ? profileSnapshot.email.split('@')[0] : '') ||
+      currentUserHandle;
+    const letter = String(sourceName).trim().charAt(0);
     return letter ? letter.toUpperCase() : 'U';
-  }, [currentUserHandle]);
+  }, [profileSnapshot, currentUserHandle, accountKey]);
 
   const userPhotoUrl = useMemo(() => {
     const raw =
       profileSnapshot?.profile_photo ||
       profileSnapshot?.profilePhoto ||
       '';
-    return raw ? resolveMediaSrc(raw) : '';
+    return raw ? resolveMediaSrc(raw, 'profile_photos') : '';
   }, [profileSnapshot, accountKey]);
 
   useEffect(() => {
@@ -317,12 +393,14 @@ export default function BipPage() {
 
   const [stories, setStories] = useState(() =>
     localMode
-      ? readStoredList(`bip_stories_history_${getAccountScopeKey()}`, []).filter(isStoryWithin24Hours)
+      ? readStoredList(`bip_stories_history_${getAccountScopeKey(authUser)}`, []).filter(
+          isStoryWithin24Hours
+        )
       : []
   );
 
   const [posts, setPosts] = useState(() =>
-    localMode ? readStoredList(`bip_posts_history_${getAccountScopeKey()}`, []) : []
+    localMode ? readStoredList(`bip_posts_history_${getAccountScopeKey(authUser)}`, []) : []
   );
 
   const [blockedUserIds, setBlockedUserIds] = useState([]);
@@ -330,23 +408,32 @@ export default function BipPage() {
 
   const [currentTab, setCurrentTab] = useState('home');
   const [followingState, setFollowingState] = useState(() =>
-    localMode ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).following || {} : {}
+    localMode
+      ? readStoredObject(`bip_social_state_${getAccountScopeKey(authUser)}`, {}).following || {}
+      : {}
   );
   const [likedState, setLikedState] = useState(() =>
-    localMode ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).liked || {} : {}
+    localMode
+      ? readStoredObject(`bip_social_state_${getAccountScopeKey(authUser)}`, {}).liked || {}
+      : {}
   );
   const [commentsByPost, setCommentsByPost] = useState(() =>
-    localMode ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).comments || {} : {}
+    localMode
+      ? readStoredObject(`bip_social_state_${getAccountScopeKey(authUser)}`, {}).comments || {}
+      : {}
   );
   const [commentDrafts, setCommentDrafts] = useState({});
   const [captionOverrides, setCaptionOverrides] = useState(() =>
     localMode
-      ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).captionOverrides || {}
+      ? readStoredObject(`bip_social_state_${getAccountScopeKey(authUser)}`, {})
+          .captionOverrides || {}
       : {}
   );
   const [editDrafts, setEditDrafts] = useState({});
   const [activities, setActivities] = useState(() =>
-    localMode ? readStoredObject(`bip_social_state_${getAccountScopeKey()}`, {}).activities || [] : []
+    localMode
+      ? readStoredObject(`bip_social_state_${getAccountScopeKey(authUser)}`, {}).activities || []
+      : []
   );
 
   const persistBipDataToNeon = useCallback(
@@ -375,8 +462,7 @@ export default function BipPage() {
           const prev = JSON.parse(readPersistenceValue(`bip_interactions_${accountKey}`) || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
           writePersistenceValue(`bip_interactions_${accountKey}`, JSON.stringify(next));
-        } catch {
-        }
+        } catch {}
         return;
       }
 
@@ -518,7 +604,10 @@ export default function BipPage() {
           if (resolvedState.comments && typeof resolvedState.comments === 'object') {
             setCommentsByPost(resolvedState.comments);
           }
-          if (resolvedState.captionOverrides && typeof resolvedState.captionOverrides === 'object') {
+          if (
+            resolvedState.captionOverrides &&
+            typeof resolvedState.captionOverrides === 'object'
+          ) {
             setCaptionOverrides(resolvedState.captionOverrides);
           }
           if (Array.isArray(resolvedState.activities)) {
@@ -1131,7 +1220,11 @@ export default function BipPage() {
   };
 
   const handlePreviewTouchMove = (e) => {
-    if (!dragRef.current.active || dragRef.current.pointerType !== 'touch' || e.touches.length !== 1) {
+    if (
+      !dragRef.current.active ||
+      dragRef.current.pointerType !== 'touch' ||
+      e.touches.length !== 1
+    ) {
       return;
     }
     e.preventDefault();
@@ -1630,7 +1723,11 @@ export default function BipPage() {
     setLikedState(nextLiked);
     setActivities(nextActivities);
     syncSocialState({ liked: nextLiked, activities: nextActivities });
-    recordBipInteraction('toggle_like', { post_id: postId, author_name: authorName, liked: !isLiked });
+    recordBipInteraction('toggle_like', {
+      post_id: postId,
+      author_name: authorName,
+      liked: !isLiked,
+    });
   };
 
   const handleAddComment = (postId, authorName) => {
@@ -1663,7 +1760,10 @@ export default function BipPage() {
   };
 
   const handleNavigateActivity = (activity) => {
-    recordBipInteraction('navigate_activity', { activity_type: activity.type, targetId: activity.targetId });
+    recordBipInteraction('navigate_activity', {
+      activity_type: activity.type,
+      targetId: activity.targetId,
+    });
     if (activity.type === 'follow') {
       setCurrentTab('following');
     } else if (activity.type === 'post_ref' && activity.targetId) {
@@ -2189,9 +2289,7 @@ export default function BipPage() {
                         onClick={() => handleToggleLike(currentId, authorName)}
                       >
                         <i
-                          className={
-                            isLiked ? 'bi bi-heart-fill text-danger' : 'bi bi-heart'
-                          }
+                          className={isLiked ? 'bi bi-heart-fill text-danger' : 'bi bi-heart'}
                         ></i>
                       </button>
                       <button
@@ -2987,7 +3085,9 @@ export default function BipPage() {
                     id="viewerTimestampText"
                     style={{ fontSize: '0.72rem' }}
                   >
-                    {activeStory?.created_at ? formatSimpleDate(activeStory.created_at) : 'Just now'}
+                    {activeStory?.created_at
+                      ? formatSimpleDate(activeStory.created_at)
+                      : 'Just now'}
                   </span>
                 </div>
 
@@ -3091,12 +3191,7 @@ export default function BipPage() {
               {(activeStoryMusicUrl || activeStory?.is_video || activeStory?.isVideo) && (
                 <>
                   {activeStoryMusicUrl && (
-                    <audio
-                      ref={storyAudioRef}
-                      src={activeStoryMusicUrl}
-                      preload="auto"
-                      loop
-                    />
+                    <audio ref={storyAudioRef} src={activeStoryMusicUrl} preload="auto" loop />
                   )}
                   <button
                     type="button"

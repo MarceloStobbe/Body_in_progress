@@ -11,9 +11,10 @@ cors = CORS()
 
 
 def _is_production_runtime():
-    if os.environ.get("STORAGE_MODE", "").strip().lower() == "neon":
+    mode = os.environ.get("STORAGE_MODE", "").strip().lower()
+    if mode == "neon":
         return True
-    if os.environ.get("STORAGE_MODE", "").strip().lower() == "local":
+    if mode == "local":
         return False
     return bool(
         os.environ.get("RENDER")
@@ -150,7 +151,7 @@ def create_app(test_config=None):
         response.headers["X-BIP-Storage-Target"] = "neon" if _is_production_runtime() else "local"
         return response
 
-    frontend_dist = os.path.abspath(
+    frontend_dist = os.path.realpath(
         os.path.join(os.path.dirname(__file__), "..", "frontend", "dist")
     )
 
@@ -161,8 +162,12 @@ def create_app(test_config=None):
             return {"error": "Not found"}, 404
 
         if os.path.isdir(frontend_dist):
-            target_file = os.path.join(frontend_dist, path)
-            if path and os.path.isfile(target_file):
+            target_file = os.path.realpath(os.path.join(frontend_dist, path))
+            if (
+                path
+                and os.path.commonpath([frontend_dist, target_file]) == frontend_dist
+                and os.path.isfile(target_file)
+            ):
                 return send_from_directory(frontend_dist, path)
             index_file = os.path.join(frontend_dist, "index.html")
             if os.path.isfile(index_file):
@@ -171,8 +176,12 @@ def create_app(test_config=None):
         return {"status": "backend running", "frontend_dist_found": os.path.isdir(frontend_dist)}, 200
 
     with app.app_context():
-        import backend.models
-        db.create_all()
-        _ensure_schema_columns()
+        import backend.models  
+        try:
+            db.create_all()
+            _ensure_schema_columns()
+        except Exception:
+            db.session.rollback()
+            raise
 
     return app

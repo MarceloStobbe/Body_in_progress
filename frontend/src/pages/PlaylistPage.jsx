@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
-
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+import {
+  buildApiUrl,
+  getAuthHeaders,
+  isLocalRuntime,
+} from '../api/client';
 
 const ALL_PRESETS = [
   { name: 'Ultimate Gym Station', stream: 'https://stream.antenne.de/antenne/stream/mp3' },
@@ -12,89 +15,40 @@ const ALL_PRESETS = [
   { name: 'EDM & House Fitness', stream: 'https://electro.dancewave.online/dance.mp3' },
 ];
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
 function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
+  try {
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
     }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memoryStore.get(key) ?? null;
 }
 
 function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
     }
-    return;
-  }
-  memoryStore.set(key, String(value));
+  } catch {}
 }
 
 function removePersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.removeItem(key);
-    } catch {
-      memoryStore.delete(key);
+    } else {
+      sessionStorage.removeItem(key);
+      localStorage.removeItem(key);
     }
-    return;
-  }
-  memoryStore.delete(key);
-}
-
-function getAuthHeaders() {
-  const token =
-    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
-  const headers = {
-    'Content-Type': 'application/json',
-    'X-Requested-With': 'XMLHttpRequest',
-  };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
+  } catch {}
 }
 
 function readStoredPlaylists() {
-  if (!isLocalTestMode()) return [];
   try {
     const parsed = JSON.parse(readPersistenceValue('bip_playlists_list') || '[]');
     return Array.isArray(parsed) ? parsed : [];
@@ -104,7 +58,6 @@ function readStoredPlaylists() {
 }
 
 function readInitialHubOptIn() {
-  if (!isLocalTestMode()) return false;
   const savedOptIn = readPersistenceValue('playlist_hub_optin');
   if (savedOptIn !== null) {
     return savedOptIn === 'true';
@@ -115,15 +68,14 @@ function readInitialHubOptIn() {
 }
 
 export default function PlaylistPage() {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
 
   const [playlists, setPlaylists] = useState(() => readStoredPlaylists());
-  const [activeId, setActiveId] = useState(() =>
-    localMode ? readPersistenceValue('bip_active_playlist_id') || '' : ''
+  const [activeId, setActiveId] = useState(
+    () => readPersistenceValue('bip_active_playlist_id') || ''
   );
   const [hubOptIn, setHubOptIn] = useState(() => readInitialHubOptIn());
   const [isConfigOpen, setIsConfigOpen] = useState(() => {
-    if (!localMode) return true;
     const optIn = readInitialHubOptIn();
     if (!optIn) return true;
     const initialList = readStoredPlaylists();
@@ -158,15 +110,14 @@ export default function PlaylistPage() {
           const prev = JSON.parse(readPersistenceValue('playlist_interactions') || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
           writePersistenceValue('playlist_interactions', JSON.stringify(next));
-        } catch {
-        }
+        } catch {}
         return;
       }
 
       fetch(buildApiUrl('/api/playlist/interactions'), {
         method: 'POST',
         credentials: 'include',
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           event_type: eventType,
           details,
@@ -183,7 +134,7 @@ export default function PlaylistPage() {
       fetch(buildApiUrl('/api/playlist/state'), {
         method: 'PUT',
         credentials: 'include',
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(true),
         body: JSON.stringify(payload),
       }).catch(() => {});
     },
@@ -196,7 +147,7 @@ export default function PlaylistPage() {
     fetch(buildApiUrl('/api/playlist/state'), {
       method: 'GET',
       credentials: 'include',
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders(true),
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -338,7 +289,7 @@ export default function PlaylistPage() {
         fetch(buildApiUrl(`/api/playlist/stations/${encodeURIComponent(renameTargetId)}`), {
           method: 'PATCH',
           credentials: 'include',
-          headers: getAuthHeaders(),
+          headers: getAuthHeaders(true),
           body: JSON.stringify({ name: trimmed }),
         }).catch(() => {});
       }
@@ -470,21 +421,22 @@ export default function PlaylistPage() {
         });
       }
     } else {
-      const storedList = localMode ? readStoredPlaylists() : playlists;
-      setPlaylists(storedList);
+      const storedList = readStoredPlaylists();
+      const listToUse = storedList.length > 0 ? storedList : playlists;
+      setPlaylists(listToUse);
       const storedActive = readPersistenceValue('bip_active_playlist_id') || activeId || '';
       let nextActiveId = activeId;
-      if (storedActive && storedList.some((p) => p.id === storedActive)) {
+      if (storedActive && listToUse.some((p) => p.id === storedActive)) {
         nextActiveId = storedActive;
         setActiveId(storedActive);
-      } else if (storedList.length > 0) {
-        nextActiveId = storedList[0].id;
-        setActiveId(storedList[0].id);
-        writePersistenceValue('bip_active_playlist_id', storedList[0].id);
+      } else if (listToUse.length > 0) {
+        nextActiveId = listToUse[0].id;
+        setActiveId(listToUse[0].id);
+        writePersistenceValue('bip_active_playlist_id', listToUse[0].id);
       }
       if (!localMode) {
         persistPlaylistStateToNeon({
-          playlists: storedList,
+          playlists: listToUse,
           activeId: nextActiveId,
           hubOptIn: true,
         });
@@ -523,7 +475,7 @@ export default function PlaylistPage() {
       fetch(buildApiUrl('/api/playlist/stations'), {
         method: 'POST',
         credentials: 'include',
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(true),
         body: JSON.stringify(newObj),
       }).catch(() => {});
     }
@@ -566,7 +518,7 @@ export default function PlaylistPage() {
       fetch(buildApiUrl('/api/playlist/stations'), {
         method: 'POST',
         credentials: 'include',
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(true),
         body: JSON.stringify(newObj),
       }).catch(() => {});
     }
@@ -609,7 +561,7 @@ export default function PlaylistPage() {
       fetch(buildApiUrl(`/api/playlist/stations/${encodeURIComponent(id)}`), {
         method: 'DELETE',
         credentials: 'include',
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(true),
       }).catch(() => {});
     }
 

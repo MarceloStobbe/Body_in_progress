@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
-
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+import {
+  buildApiUrl,
+  getAuthHeaders,
+  isLocalRuntime,
+} from '../api/client';
 
 const TIME_OPTIONS_AM_PM = [
   '12:00 AM', '01:00 AM', '02:00 AM', '03:00 AM', '04:00 AM', '05:00 AM',
@@ -20,85 +23,37 @@ const VOLUME_OPTIONS = Array.from({ length: 50 }, (_, idx) => {
   };
 });
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
 function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
+  try {
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
     }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memoryStore.get(key) ?? null;
 }
 
 function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
     }
-    return;
-  }
-  memoryStore.set(key, String(value));
+  } catch {}
 }
 
 function removePersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.removeItem(key);
-    } catch {
-      memoryStore.delete(key);
+    } else {
+      sessionStorage.removeItem(key);
+      localStorage.removeItem(key);
     }
-    return;
-  }
-  memoryStore.delete(key);
-}
-
-function getAuthHeaders(includeJson = true) {
-  const token =
-    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
-  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
+  } catch {}
 }
 
 function getLocalIsoDate(dateObj = new Date()) {
@@ -123,7 +78,6 @@ function convertTo24Hour(timeStr) {
 }
 
 function readWaterHistory() {
-  if (!isLocalTestMode()) return [];
   try {
     const parsed = JSON.parse(readPersistenceValue('water_metrics_history') || '[]');
     return Array.isArray(parsed) ? parsed : [];
@@ -133,7 +87,6 @@ function readWaterHistory() {
 }
 
 function readScheduledTimes() {
-  if (!isLocalTestMode()) return [];
   try {
     const parsed = JSON.parse(readPersistenceValue('water_scheduled_times') || '[]');
     return Array.isArray(parsed) ? parsed : [];
@@ -270,30 +223,29 @@ function AccentOptionPicker({
 }
 
 export default function WaterPage() {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
 
-  const [isConfigured, setIsConfigured] = useState(() =>
-    localMode ? readPersistenceValue('water_configured') === 'true' : false
+  const [isConfigured, setIsConfigured] = useState(
+    () => readPersistenceValue('water_configured') === 'true'
   );
   const [hubOptIn, setHubOptIn] = useState(() => {
-    if (!localMode) return false;
     if (readPersistenceValue('water_configured') !== 'true') return false;
     return readPersistenceValue('water_hub_optin') !== 'false';
   });
   const [hubContentOpen, setHubContentOpen] = useState(false);
 
-  const [targetGoal, setTargetGoal] = useState(() =>
-    localMode ? readPersistenceValue('water_target_goal') || '2.5 L' : '2.5 L'
+  const [targetGoal, setTargetGoal] = useState(
+    () => readPersistenceValue('water_target_goal') || '2.5 L'
   );
   const [scheduledTimes, setScheduledTimes] = useState(() => readScheduledTimes());
   const [selectedTimeToAdd, setSelectedTimeToAdd] = useState('12:00 AM');
-  const [checkinTime, setCheckinTime] = useState(() =>
-    localMode ? readPersistenceValue('water_checkin_time') || '' : ''
+  const [checkinTime, setCheckinTime] = useState(
+    () => readPersistenceValue('water_checkin_time') || ''
   );
 
   const [waterLogSelection, setWaterLogSelection] = useState('2.0 L');
-  const [consumedToday, setConsumedToday] = useState(() =>
-    localMode ? readPersistenceValue('water_consumed_today') : null
+  const [consumedToday, setConsumedToday] = useState(
+    () => readPersistenceValue('water_consumed_today')
   );
   const [editingConsumed, setEditingConsumed] = useState(false);
   const [editConsumedSelection, setEditConsumedSelection] = useState('2.0 L');
@@ -343,8 +295,7 @@ export default function WaterPage() {
           const prev = JSON.parse(readPersistenceValue('water_interactions') || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
           writePersistenceValue('water_interactions', JSON.stringify(next));
-        } catch {
-        }
+        } catch {}
         return;
       }
 
@@ -420,6 +371,11 @@ export default function WaterPage() {
         setTargetGoal(goalVal);
         setScheduledTimes(timesVal);
         setCheckinTime(timeVal);
+        writePersistenceValue('water_configured', String(configuredVal));
+        writePersistenceValue('water_hub_optin', String(optInVal));
+        writePersistenceValue('water_target_goal', goalVal);
+        writePersistenceValue('water_scheduled_times', JSON.stringify(timesVal));
+        writePersistenceValue('water_checkin_time', timeVal);
       })
       .catch(() => {});
 
@@ -440,11 +396,14 @@ export default function WaterPage() {
           : [];
         const sorted = [...list].sort((a, b) => new Date(a.date) - new Date(b.date));
         setHistory(sorted);
+        writePersistenceValue('water_metrics_history', JSON.stringify(sorted));
 
         const todayIso = getLocalIsoDate();
         const todayEntry = sorted.find((item) => item.date === todayIso);
         if (todayEntry && todayEntry.volume !== undefined && todayEntry.volume !== null) {
-          setConsumedToday(parseFloat(todayEntry.volume).toFixed(1));
+          const formatted = parseFloat(todayEntry.volume).toFixed(1);
+          setConsumedToday(formatted);
+          writePersistenceValue('water_consumed_today', formatted);
         }
       })
       .catch(() => {});
@@ -498,17 +457,15 @@ export default function WaterPage() {
           next.push(entry);
         }
         next.sort((a, b) => new Date(a.date) - new Date(b.date));
-        if (localMode) {
-          writePersistenceValue('water_metrics_history', JSON.stringify(next));
-        }
+        writePersistenceValue('water_metrics_history', JSON.stringify(next));
         return next;
       });
     },
-    [localMode]
+    []
   );
 
   const checkHydrationReminders = useCallback(() => {
-    const isCfg = localMode ? readPersistenceValue('water_configured') === 'true' : isConfigured;
+    const isCfg = readPersistenceValue('water_configured') === 'true' || isConfigured;
     if (!isCfg) return;
 
     const now = new Date();
@@ -517,16 +474,16 @@ export default function WaterPage() {
     const currentTimeFormatted = `${currentHours}:${currentMinutes}`;
     const currentMinutesTotal = now.getHours() * 60 + now.getMinutes();
 
-    const savedTimes = localMode ? readScheduledTimes() : scheduledTimes;
+    const savedTimes =
+      readScheduledTimes().length > 0 ? readScheduledTimes() : scheduledTimes;
     if (savedTimes.length > 0) {
       savedTimes.forEach((tStr, index) => {
         const t24 = convertTo24Hour(tStr);
         const triggerKey = `water_reminder_triggered_${t24}`;
         if (t24 === currentTimeFormatted && readPersistenceValue(triggerKey) !== 'true') {
           writePersistenceValue(triggerKey, 'true');
-          const targetGoalStr = localMode
-            ? readPersistenceValue('water_target_goal') || '2.5 L'
-            : targetGoal || '2.5 L';
+          const targetGoalStr =
+            readPersistenceValue('water_target_goal') || targetGoal || '2.5 L';
           const totalTarget = parseFloat(targetGoalStr);
           const intervalCount = savedTimes.length;
           const portion = (totalTarget / intervalCount).toFixed(1);
@@ -548,7 +505,7 @@ export default function WaterPage() {
       });
     }
 
-    const savedCheckin = localMode ? readPersistenceValue('water_checkin_time') : checkinTime;
+    const savedCheckin = readPersistenceValue('water_checkin_time') || checkinTime;
     const triggeredToday = readPersistenceValue('water_checkin_triggered_today');
 
     if (savedCheckin && savedCheckin !== '' && triggeredToday !== 'true') {
@@ -563,7 +520,6 @@ export default function WaterPage() {
       }
     }
   }, [
-    localMode,
     isConfigured,
     scheduledTimes,
     targetGoal,
@@ -581,17 +537,20 @@ export default function WaterPage() {
     const todayStr = new Date().toDateString();
     const lastLogDate = readPersistenceValue('water_last_log_date');
     if (lastLogDate && lastLogDate !== todayStr) {
-      if (localMode) {
-        removePersistenceValue('water_consumed_today');
-        try {
-          Object.keys(localStorage).forEach((key) => {
-            if (key.startsWith('water_reminder_triggered_')) {
-              localStorage.removeItem(key);
-            }
-          });
-        } catch {
-          // ignore local storage key scan errors
-        }
+      removePersistenceValue('water_consumed_today');
+      try {
+        Object.keys(localStorage).forEach((key) => {
+          if (key.startsWith('water_reminder_triggered_')) {
+            localStorage.removeItem(key);
+          }
+        });
+        Object.keys(sessionStorage).forEach((key) => {
+          if (key.startsWith('water_reminder_triggered_')) {
+            sessionStorage.removeItem(key);
+          }
+        });
+      } catch {
+        // ignore storage key scan errors
       }
       removePersistenceValue('water_checkin_triggered_today');
       setConsumedToday(null);
@@ -599,7 +558,7 @@ export default function WaterPage() {
     }
     writePersistenceValue('water_last_log_date', todayStr);
 
-    if (localMode && readPersistenceValue('water_configured') !== 'true') {
+    if (readPersistenceValue('water_configured') !== 'true') {
       writePersistenceValue('water_hub_optin', 'false');
     }
 
@@ -635,7 +594,7 @@ export default function WaterPage() {
       window.removeEventListener('resize', handleResize);
       document.removeEventListener('click', handleClick);
     };
-  }, [checkHydrationReminders, localMode, recordWaterInteraction]);
+  }, [checkHydrationReminders, recordWaterInteraction]);
 
   useEffect(() => {
     if (trendSvgRef.current && trendSvgRef.current.clientWidth > 0) {
@@ -687,22 +646,25 @@ export default function WaterPage() {
       return;
     }
 
-    if (localMode) {
-      try {
-        Object.keys(localStorage).forEach((key) => {
-          if (key.startsWith('water_reminder_triggered_')) {
-            localStorage.removeItem(key);
-          }
-        });
-      } catch {
-        // ignore local storage key scan errors
-      }
-      writePersistenceValue('water_target_goal', targetGoal);
-      writePersistenceValue('water_checkin_time', checkinTime || '');
-      writePersistenceValue('water_scheduled_times', JSON.stringify(scheduledTimes));
-      writePersistenceValue('water_configured', 'true');
-      writePersistenceValue('water_hub_optin', 'true');
+    try {
+      Object.keys(localStorage).forEach((key) => {
+        if (key.startsWith('water_reminder_triggered_')) {
+          localStorage.removeItem(key);
+        }
+      });
+      Object.keys(sessionStorage).forEach((key) => {
+        if (key.startsWith('water_reminder_triggered_')) {
+          sessionStorage.removeItem(key);
+        }
+      });
+    } catch {
+      // ignore storage key scan errors
     }
+    writePersistenceValue('water_target_goal', targetGoal);
+    writePersistenceValue('water_checkin_time', checkinTime || '');
+    writePersistenceValue('water_scheduled_times', JSON.stringify(scheduledTimes));
+    writePersistenceValue('water_configured', 'true');
+    writePersistenceValue('water_hub_optin', 'true');
     removePersistenceValue('water_checkin_triggered_today');
 
     setIsConfigured(true);
@@ -849,9 +811,7 @@ export default function WaterPage() {
     const targetDate = pendingDeleteDate;
     setHistory((prev) => {
       const next = prev.filter((item) => item.date !== targetDate);
-      if (localMode) {
-        writePersistenceValue('water_metrics_history', JSON.stringify(next));
-      }
+      writePersistenceValue('water_metrics_history', JSON.stringify(next));
       return next;
     });
 

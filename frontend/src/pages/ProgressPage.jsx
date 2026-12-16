@@ -13,6 +13,11 @@ import {
   Tooltip,
 } from 'chart.js';
 import { Bar, Line } from 'react-chartjs-2';
+import {
+  buildApiUrl,
+  getAuthHeaders,
+  isLocalRuntime,
+} from '../api/client';
 
 ChartJS.register(
   CategoryScale,
@@ -26,8 +31,6 @@ ChartJS.register(
   Tooltip,
   Legend
 );
-
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 
 const TIMEFRAME_OPTIONS = [
   { value: 7, label: 'Last 7 Days' },
@@ -52,73 +55,26 @@ const MEASUREMENT_PALETTE = [
   '#f97316',
 ];
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
 function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
+  try {
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
     }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memoryStore.get(key) ?? null;
 }
 
 function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
     }
-    return;
-  }
-  memoryStore.set(key, String(value));
-}
-
-function getAuthHeaders(includeJson = true) {
-  const token =
-    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
-  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
+  } catch {}
 }
 
 function getLocalIsoDate(dateObj = new Date()) {
@@ -154,7 +110,6 @@ function formatCleanValue(val, decimals = 1) {
 }
 
 function safeParseJson(key, fallback) {
-  if (!isLocalTestMode()) return fallback;
   try {
     const raw = readPersistenceValue(key);
     if (!raw) return fallback;
@@ -582,19 +537,17 @@ function AccentOptionPicker({ id, options, value, onChange, minWidth = '210px' }
 }
 
 export default function ProgressPage() {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
 
-  const [isConfigured, setIsConfigured] = useState(() =>
-    localMode ? readPersistenceValue('progress_configured') === 'true' : false
+  const [isConfigured, setIsConfigured] = useState(
+    () => readPersistenceValue('progress_configured') === 'true'
   );
-  const [hubOptIn, setHubOptIn] = useState(() =>
-    localMode ? readPersistenceValue('progress_hub_optin') === 'true' : false
+  const [hubOptIn, setHubOptIn] = useState(
+    () => readPersistenceValue('progress_hub_optin') === 'true'
   );
-  const [configCardOpen, setConfigCardOpen] = useState(() => {
-    if (!localMode) return true;
-    const configured = readPersistenceValue('progress_configured') === 'true';
-    return !configured;
-  });
+  const [configCardOpen, setConfigCardOpen] = useState(
+    () => readPersistenceValue('progress_configured') !== 'true'
+  );
 
   const [timeframeDays, setTimeframeDays] = useState(30);
   const [selectedMeasurementRegion, setSelectedMeasurementRegion] = useState('All');
@@ -626,8 +579,7 @@ export default function ProgressPage() {
           const prev = JSON.parse(readPersistenceValue('progress_interactions') || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
           writePersistenceValue('progress_interactions', JSON.stringify(next));
-        } catch {     
-        }
+        } catch {}
         return;
       }
 
@@ -679,6 +631,8 @@ export default function ProgressPage() {
         setIsConfigured(configuredVal);
         setHubOptIn(optInVal);
         setConfigCardOpen(!configuredVal);
+        writePersistenceValue('progress_configured', String(configuredVal));
+        writePersistenceValue('progress_hub_optin', String(optInVal));
         if (resolved.timeframeDays || resolved.timeframe_days) {
           setTimeframeDays(Number(resolved.timeframeDays || resolved.timeframe_days) || 30);
         }
@@ -809,21 +763,42 @@ export default function ProgressPage() {
     const dates = getDatesRange(timeframeDays);
     const shortLabels = dates.map((d) => d.slice(5));
 
-    const workoutLogs = localMode ? safeParseJson('bip_muscle_logs', {}) : remoteLogs.workoutLogs;
-    const bodyLogsRaw = localMode
-      ? safeParseJson('body_metrics_history', [])
-      : remoteLogs.bodyLogs;
-    const bodyLogs = Array.isArray(bodyLogsRaw) ? bodyLogsRaw : [];
-    const sleepLogsRaw = localMode
-      ? safeParseJson('sleep_metrics_history', [])
-      : remoteLogs.sleepLogs;
-    const sleepLogs = Array.isArray(sleepLogsRaw) ? sleepLogsRaw : [];
-    const waterLogs = localMode
-      ? safeParseJson('water_metrics_history', {})
-      : remoteLogs.waterLogs;
-    const sessionHistory = localMode
-      ? safeParseJson('bip_workout_sessions', [])
-      : remoteLogs.sessionHistory;
+    const localWorkout = safeParseJson('bip_muscle_logs', {});
+    const localBodyRaw = safeParseJson('body_metrics_history', []);
+    const localBody = Array.isArray(localBodyRaw) ? localBodyRaw : [];
+    const localSleepRaw = safeParseJson('sleep_metrics_history', []);
+    const localSleep = Array.isArray(localSleepRaw) ? localSleepRaw : [];
+    const localWater = safeParseJson('water_metrics_history', {});
+    const localSessions = safeParseJson('bip_workout_sessions', []);
+
+    const workoutLogs =
+      Object.keys(remoteLogs.workoutLogs || {}).length > 0 || localMode
+        ? localMode
+          ? localWorkout
+          : Object.keys(remoteLogs.workoutLogs || {}).length > 0
+          ? remoteLogs.workoutLogs
+          : localWorkout
+        : localWorkout;
+    const bodyLogs =
+      !localMode && Array.isArray(remoteLogs.bodyLogs) && remoteLogs.bodyLogs.length > 0
+        ? remoteLogs.bodyLogs
+        : localBody;
+    const sleepLogs =
+      !localMode && Array.isArray(remoteLogs.sleepLogs) && remoteLogs.sleepLogs.length > 0
+        ? remoteLogs.sleepLogs
+        : localSleep;
+    const waterLogs =
+      !localMode &&
+      remoteLogs.waterLogs &&
+      (Array.isArray(remoteLogs.waterLogs)
+        ? remoteLogs.waterLogs.length > 0
+        : Object.keys(remoteLogs.waterLogs).length > 0)
+        ? remoteLogs.waterLogs
+        : localWater;
+    const sessionHistory =
+      !localMode && Array.isArray(remoteLogs.sessionHistory) && remoteLogs.sessionHistory.length > 0
+        ? remoteLogs.sessionHistory
+        : localSessions;
 
     const workoutData = dates.map((d) => calculateDailyWorkoutVolume(workoutLogs, d));
     const durationData = dates.map((d) =>

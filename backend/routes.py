@@ -4,7 +4,7 @@ import mimetypes
 import os
 import re
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import (
     create_access_token,
@@ -39,6 +39,10 @@ from backend.models import (
 main_bp = Blueprint("main", __name__, url_prefix="/api")
 
 BIP_HANDLE_RE = re.compile(r"^[a-z0-9._]{3,30}$")
+
+
+def utc_now_naive():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def file_storage_to_data_url(file_storage, default_mime="application/octet-stream"):
@@ -166,7 +170,7 @@ def parse_json_safe(raw_value, default):
 
 
 def persist_interaction_event(user_id, source, event_type, path="", details=None, occurred_at_raw=None):
-    occurred_dt = datetime.utcnow()
+    occurred_dt = utc_now_naive()
     if occurred_at_raw:
         try:
             occurred_dt = datetime.fromisoformat(
@@ -483,7 +487,7 @@ def forgot_password():
         reset_entry = PasswordResetToken(
             user_id=user.id,
             token=token,
-            expires_at=datetime.utcnow() + timedelta(minutes=30),
+            expires_at=utc_now_naive() + timedelta(minutes=30),
             used=False,
         )
         db.session.add(reset_entry)
@@ -517,7 +521,7 @@ def reset_password():
     if not reset_entry:
         return jsonify({"status": "error", "message": "Invalid or already used reset token."}), 400
 
-    if reset_entry.expires_at < datetime.utcnow():
+    if reset_entry.expires_at < utc_now_naive():
         return jsonify({"status": "error", "message": "Reset token has expired."}), 400
 
     user = db.session.get(User, reset_entry.user_id)
@@ -1187,7 +1191,7 @@ def handle_workout_sessions():
         total_volume_kg = 0.0
 
     completed_at_raw = data.get("completed_at") or data.get("date")
-    completed_at_dt = datetime.utcnow()
+    completed_at_dt = utc_now_naive()
     if completed_at_raw:
         try:
             completed_at_dt = datetime.fromisoformat(str(completed_at_raw).replace("Z", "+00:00")).replace(tzinfo=None)
@@ -1617,7 +1621,11 @@ def handle_bip_posts():
         return jsonify({"status": "success", "post": new_post.to_dict()}), 201
 
     blocked_ids = get_bilateral_blocked_user_ids(user.id if user else None)
-    posts = Post.query.filter_by(is_deleted=False).order_by(Post.created_at.desc()).all()
+    posts = (
+        Post.query.filter_by(is_deleted=False)
+        .order_by(Post.created_at.desc(), Post.id.desc())
+        .all()
+    )
     if blocked_ids:
         posts = [p for p in posts if p.user_id not in blocked_ids]
     return jsonify([p.to_dict() for p in posts]), 200
@@ -1635,7 +1643,7 @@ def delete_bip_post(post_id):
     reason = (data.get("reason") or "Deleted by user").strip()
 
     post.is_deleted = True
-    post.deleted_at = datetime.utcnow()
+    post.deleted_at = utc_now_naive()
     post.deleted_by_id = user.id if user else None
     post.deletion_reason = reason
     persist_interaction_event(user.id if user else None, "bip", "delete_post", f"/api/bip/posts/{post_id}", {"post_id": post_id})
@@ -1688,7 +1696,11 @@ def handle_bip_stories():
         return jsonify({"status": "success", "story": new_story.to_dict()}), 201
 
     blocked_ids = get_bilateral_blocked_user_ids(user.id if user else None)
-    stories = Story.query.filter_by(is_deleted=False).order_by(Story.created_at.desc()).all()
+    stories = (
+        Story.query.filter_by(is_deleted=False)
+        .order_by(Story.created_at.desc(), Story.id.desc())
+        .all()
+    )
     if blocked_ids:
         stories = [s for s in stories if s.user_id not in blocked_ids]
     return jsonify([s.to_dict() for s in stories]), 200
@@ -1706,7 +1718,7 @@ def delete_bip_story(story_id):
     reason = (data.get("reason") or "Deleted by user").strip()
 
     story.is_deleted = True
-    story.deleted_at = datetime.utcnow()
+    story.deleted_at = utc_now_naive()
     story.deleted_by_id = user.id if user else None
     story.deletion_reason = reason
     persist_interaction_event(user.id if user else None, "bip", "delete_story", f"/api/bip/stories/{story_id}", {"story_id": story_id})
@@ -1803,7 +1815,7 @@ def handle_notifications():
                 | (UserNotification.sender_id == user.id)
                 | (UserNotification.recipient_id.is_(None))
             )
-            .order_by(UserNotification.created_at.desc())
+            .order_by(UserNotification.created_at.desc(), UserNotification.id.desc())
             .all()
         )
     else:
@@ -1811,7 +1823,7 @@ def handle_notifications():
             UserNotification.query.filter(
                 (UserNotification.recipient_id == user.id) | (UserNotification.sender_id == user.id)
             )
-            .order_by(UserNotification.created_at.desc())
+            .order_by(UserNotification.created_at.desc(), UserNotification.id.desc())
             .all()
         )
     return jsonify([serialize_notification(n) for n in items]), 200
@@ -1837,7 +1849,7 @@ def admin_list_reports():
     if err:
         return err
 
-    reports = ContentReport.query.order_by(ContentReport.created_at.desc()).all()
+    reports = ContentReport.query.order_by(ContentReport.created_at.desc(), ContentReport.id.desc()).all()
     result = []
     for rep in reports:
         item_data = serialize_report(rep)
@@ -1878,7 +1890,7 @@ def admin_resolve_report(report_id):
             if post:
                 author_id = post.user_id
                 post.is_deleted = True
-                post.deleted_at = datetime.utcnow()
+                post.deleted_at = utc_now_naive()
                 post.deleted_by_id = admin.id
                 post.deletion_reason = reason
             log_admin_action(admin.id, "delete_post", "post", report.target_id, reason)
@@ -1887,7 +1899,7 @@ def admin_resolve_report(report_id):
             if story:
                 author_id = story.user_id
                 story.is_deleted = True
-                story.deleted_at = datetime.utcnow()
+                story.deleted_at = utc_now_naive()
                 story.deleted_by_id = admin.id
                 story.deletion_reason = reason
             log_admin_action(admin.id, "delete_story", "story", report.target_id, reason)
@@ -1914,7 +1926,7 @@ def admin_resolve_report(report_id):
 
     report.admin_notes = admin_notes
     report.resolved_by_id = admin.id
-    report.resolved_at = datetime.utcnow()
+    report.resolved_at = utc_now_naive()
     persist_interaction_event(admin.id, "admin", "resolve_report", f"/api/admin/reports/{report_id}/resolve", {"report_id": report_id, "decision": decision})
     db.session.commit()
 
@@ -1995,7 +2007,7 @@ def admin_update_user_status(user_id):
 
     target_user.account_status = status
     target_user.status_reason = reason
-    target_user.status_updated_at = datetime.utcnow()
+    target_user.status_updated_at = utc_now_naive()
 
     action_map = {
         "active": "activate_user",

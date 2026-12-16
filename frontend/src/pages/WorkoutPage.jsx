@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
-
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+import {
+  buildApiUrl,
+  getAuthHeaders,
+  isLocalRuntime,
+} from '../api/client';
 
 const EXERCISE_CATALOG = {
   Chest: [
@@ -122,73 +125,26 @@ const EXERCISE_MEDIA_VARIANTS = {
   ],
 };
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
 function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
+  try {
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
     }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memoryStore.get(key) ?? null;
 }
 
 function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
+  try {
+    if (isLocalRuntime()) {
       localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
     }
-    return;
-  }
-  memoryStore.set(key, String(value));
-}
-
-function getAuthHeaders(includeJson = true) {
-  const token =
-    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
-  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
+  } catch {}
 }
 
 function getExerciseMediaFiles(exerciseName) {
@@ -545,7 +501,6 @@ function BipSelect({ id, value, onChange, options, className = '', style }) {
 }
 
 function safeParseJson(key, fallback) {
-  if (!isLocalTestMode()) return fallback;
   try {
     const raw = readPersistenceValue(key);
     return raw ? JSON.parse(raw) : fallback;
@@ -604,7 +559,6 @@ function buildCustomDraftRoutines(count, customRoutinesList) {
 }
 
 function getInitialCustomRoutines() {
-  if (!isLocalTestMode()) return [];
   const savedCustom = safeParseJson('bip_custom_routines_store', null);
   if (Array.isArray(savedCustom)) {
     return savedCustom;
@@ -614,16 +568,16 @@ function getInitialCustomRoutines() {
 }
 
 export default function WorkoutPage() {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
 
-  const [isConfigured, setIsConfigured] = useState(() =>
-    localMode ? readPersistenceValue('workout_configured') === 'true' : false
+  const [isConfigured, setIsConfigured] = useState(
+    () => readPersistenceValue('workout_configured') === 'true'
   );
-  const [hubOptIn, setHubOptIn] = useState(() =>
-    localMode ? readPersistenceValue('workout_hub_optin') === 'true' : false
+  const [hubOptIn, setHubOptIn] = useState(
+    () => readPersistenceValue('workout_hub_optin') === 'true'
   );
-  const [configOpen, setConfigOpen] = useState(() =>
-    localMode ? readPersistenceValue('workout_hub_optin') === 'true' : false
+  const [configOpen, setConfigOpen] = useState(
+    () => readPersistenceValue('workout_hub_optin') === 'true'
   );
 
   const [configMode, setConfigMode] = useState('custom');
@@ -717,8 +671,7 @@ export default function WorkoutPage() {
           const prev = JSON.parse(readPersistenceValue('workout_interactions') || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
           writePersistenceValue('workout_interactions', JSON.stringify(next));
-        } catch {
-        }
+        } catch {}
         return;
       }
 
@@ -790,8 +743,13 @@ export default function WorkoutPage() {
         setHubOptIn(optInVal);
         setConfigOpen(optInVal && !configuredVal);
         setSavedRoutines(routinesList);
+        writePersistenceValue('workout_configured', String(configuredVal));
+        writePersistenceValue('workout_hub_optin', String(optInVal));
+        writePersistenceValue('bip_custom_routines', JSON.stringify(routinesList));
+
         if (customStoreList.length > 0) {
           setCustomRoutinesStore(customStoreList);
+          writePersistenceValue('bip_custom_routines_store', JSON.stringify(customStoreList));
           const count = Math.min(8, Math.max(1, customStoreList.length));
           setRoutineCount(count);
           setDraftRoutines(buildCustomDraftRoutines(count, customStoreList));
@@ -812,6 +770,8 @@ export default function WorkoutPage() {
         const prsObj = data.prs && typeof data.prs === 'object' ? data.prs : {};
         setMuscleLogs(logsObj);
         setPrs(prsObj);
+        writePersistenceValue('bip_muscle_logs', JSON.stringify(logsObj));
+        writePersistenceValue('bip_workout_prs', JSON.stringify(prsObj));
       })
       .catch(() => {});
 
@@ -829,22 +789,10 @@ export default function WorkoutPage() {
             : data;
         if (mediaObj && !Array.isArray(mediaObj)) {
           setExerciseMedia(mediaObj);
+          writePersistenceValue('bip_exercise_media', JSON.stringify(mediaObj));
         }
       })
       .catch(() => {});
-  }, [localMode]);
-
-  useEffect(() => {
-    if (!localMode) return;
-    const onStorage = () => {
-      const configured = readPersistenceValue('workout_configured') === 'true';
-      const optedIn = readPersistenceValue('workout_hub_optin') === 'true';
-      setIsConfigured(configured);
-      setHubOptIn(optedIn);
-      setConfigOpen(optedIn);
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
   }, [localMode]);
 
   useEffect(() => {
@@ -1001,7 +949,7 @@ export default function WorkoutPage() {
   };
 
   const handleOpenConfigHub = () => {
-    const currentCustom = localMode ? getInitialCustomRoutines() : customRoutinesStore;
+    const currentCustom = getInitialCustomRoutines();
     const count =
       currentCustom.length > 0 ? Math.min(8, Math.max(1, currentCustom.length)) : 3;
     setCustomRoutinesStore(currentCustom);
