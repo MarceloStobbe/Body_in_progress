@@ -10,6 +10,7 @@ export function isLocalRuntime() {
   ) {
     return true;
   }
+  if (typeof window === 'undefined') return false;
   const host = String(window.location.hostname || '').toLowerCase();
   if (host.endsWith('.onrender.com')) return false;
   return (
@@ -44,14 +45,30 @@ export function getAuthToken() {
   }
 }
 
-export function getAuthHeaders(includeJson = true) {
+export function setAuthToken(token) {
+  try {
+    if (token) {
+      sessionStorage.setItem('bip_access_token', String(token));
+      sessionStorage.setItem('access_token', String(token));
+      localStorage.setItem('bip_access_token', String(token));
+      localStorage.setItem('access_token', String(token));
+    } else {
+      sessionStorage.removeItem('bip_access_token');
+      sessionStorage.removeItem('access_token');
+      localStorage.removeItem('bip_access_token');
+      localStorage.removeItem('access_token');
+    }
+  } catch {}
+}
+
+export function getAuthHeaders(includeJson = true, overrideToken = null) {
   const headers = {
     'X-Requested-With': 'XMLHttpRequest',
   };
   if (includeJson) {
     headers['Content-Type'] = 'application/json';
   }
-  const token = getAuthToken();
+  const token = overrideToken || getAuthToken();
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -100,7 +117,7 @@ export function trackInteraction(eventType, details = {}, source = 'frontend') {
   const payload = {
     event_type: eventType,
     source,
-    path: window.location.pathname,
+    path: typeof window !== 'undefined' ? window.location.pathname : '/',
     details,
     occurred_at: new Date().toISOString(),
   };
@@ -125,6 +142,7 @@ const apiClient = {
   buildApiUrl,
   getAuthHeaders,
   getAuthToken,
+  setAuthToken,
   isLocalRuntime,
   trackInteraction,
 };

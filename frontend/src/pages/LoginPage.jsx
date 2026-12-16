@@ -1,66 +1,37 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import {
+  buildApiUrl,
+  getAuthHeaders,
+  isLocalRuntime,
+  setAuthToken,
+} from '../api/client';
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 const DEFAULT_ACCENT_COLOR = '#82764f';
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 60 * 1000;
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
-function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
+function readStorage(key) {
+  try {
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
     }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memoryStore.get(key) ?? null;
 }
 
-function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
+function writeStorage(key, value) {
+  try {
+    if (isLocalRuntime()) {
       localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
     }
-    return;
-  }
-  memoryStore.set(key, String(value));
+  } catch {}
 }
 
 function readCsrfToken() {
@@ -77,19 +48,9 @@ function readCsrfToken() {
 
 function buildRequestHeaders(accessToken = null) {
   const csrfToken = readCsrfToken();
-  const token =
-    accessToken ||
-    readPersistenceValue('bip_access_token') ||
-    readPersistenceValue('access_token');
-  const headers = {
-    'Content-Type': 'application/json',
-    'X-Requested-With': 'XMLHttpRequest',
-  };
+  const headers = getAuthHeaders(true, accessToken);
   if (csrfToken) {
     headers['X-CSRF-Token'] = csrfToken;
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
   }
   return headers;
 }
@@ -131,8 +92,8 @@ function applySavedUserAccentOnLogin(userObj, remoteAccent = null) {
     .toLowerCase();
   const userKey = identifier ? `BIP_accent_user_${identifier}` : 'BIP_accent_user_default';
 
-  if (isLocalTestMode()) {
-    const savedAccent = readPersistenceValue(userKey) || 'default';
+  if (isLocalRuntime()) {
+    const savedAccent = readStorage(userKey) || 'default';
     applyAccentValue(savedAccent);
     return;
   }
@@ -141,14 +102,14 @@ function applySavedUserAccentOnLogin(userObj, remoteAccent = null) {
     remoteAccent ||
     userObj?.accent_color ||
     userObj?.accentColor ||
-    readPersistenceValue(userKey) ||
+    readStorage(userKey) ||
     'default';
-  writePersistenceValue(userKey, resolvedAccent);
+  writeStorage(userKey, resolvedAccent);
   applyAccentValue(resolvedAccent);
 }
 
 export default function LoginPage() {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
   const { login, logout } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -198,11 +159,10 @@ export default function LoginPage() {
       };
       if (localMode) {
         try {
-          const prev = JSON.parse(readPersistenceValue('auth_interactions') || '[]');
+          const prev = JSON.parse(readStorage('auth_interactions') || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
-          writePersistenceValue('auth_interactions', JSON.stringify(next));
-        } catch {
-        }
+          writeStorage('auth_interactions', JSON.stringify(next));
+        } catch {}
         return;
       }
 
@@ -283,24 +243,23 @@ export default function LoginPage() {
     const normalizedEmail = String(rawUser?.email || '').trim().toLowerCase();
     let perEmailCache = {};
 
+    if (accessToken) {
+      setAuthToken(accessToken);
+    }
+
     if (localMode) {
       try {
-        perEmailCache = JSON.parse(
-          readPersistenceValue(`bip_profile_${normalizedEmail}`) || '{}'
-        );
+        perEmailCache = JSON.parse(readStorage(`bip_profile_${normalizedEmail}`) || '{}');
       } catch {
         perEmailCache = {};
       }
     } else if (normalizedEmail) {
       try {
-        const profileRes = await fetch(
-          buildApiUrl(`/api/auth/profile?email=${encodeURIComponent(normalizedEmail)}`),
-          {
-            method: 'GET',
-            credentials: 'include',
-            headers: buildRequestHeaders(accessToken),
-          }
-        );
+        const profileRes = await fetch(buildApiUrl('/api/profile'), {
+          method: 'GET',
+          credentials: 'include',
+          headers: buildRequestHeaders(accessToken),
+        });
         if (profileRes.ok) {
           const profileData = await profileRes.json().catch(() => ({}));
           perEmailCache = profileData.profile || profileData.user || profileData || {};
@@ -328,26 +287,14 @@ export default function LoginPage() {
       profilePhoto: resolvedPhoto,
     };
 
-    if (accessToken) {
-      writePersistenceValue('bip_access_token', accessToken);
-      writePersistenceValue('access_token', accessToken);
-    }
-
     if (normalizedEmail) {
-      if (localMode) {
-        writePersistenceValue(`bip_profile_${normalizedEmail}`, JSON.stringify(resolvedUser));
-      } else {
-        writePersistenceValue(`bip_profile_${normalizedEmail}`, JSON.stringify(resolvedUser));
-        fetch(buildApiUrl('/api/auth/profile'), {
-          method: 'PUT',
-          credentials: 'include',
-          headers: buildRequestHeaders(accessToken),
-          body: JSON.stringify({ profile: resolvedUser }),
-        }).catch(() => {});
-      }
+      writeStorage(`bip_profile_${normalizedEmail}`, JSON.stringify(resolvedUser));
     }
 
     logout();
+    if (accessToken) {
+      setAuthToken(accessToken);
+    }
     login({
       user: resolvedUser,
       access_token: accessToken || null,

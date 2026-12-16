@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import {
+  buildApiUrl,
+  getAuthHeaders,
+  getAuthToken,
+  isLocalRuntime,
+} from '../api/client';
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000/api').replace(
   /\/api\/?$/,
   ''
@@ -14,90 +19,26 @@ const DARK_INPUT_STYLE = {
   borderColor: '#6c757d',
 };
 
-const memoryStore = new Map();
-
-function isLocalTestMode() {
-  if (import.meta.env.VITE_STORAGE_MODE === 'neon' || import.meta.env.VITE_FORCE_NEON === 'true') {
-    return false;
-  }
-  if (
-    import.meta.env.VITE_STORAGE_MODE === 'local' ||
-    import.meta.env.VITE_FORCE_LOCAL_STORAGE === 'true'
-  ) {
-    return true;
-  }
-  if (typeof window === 'undefined') return false;
-  const host = String(window.location.hostname || '').toLowerCase();
-  if (host.endsWith('.onrender.com')) return false;
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    import.meta.env.DEV === true
-  );
-}
-
-function buildApiUrl(path) {
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (API_BASE_URL.endsWith('/api') && cleanPath.startsWith('/api/')) {
-    return `${API_BASE_URL}${cleanPath.slice(4)}`;
-  }
-  return `${API_BASE_URL}${cleanPath}`;
-}
-
-function readPersistenceValue(key) {
-  if (isLocalTestMode()) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return memoryStore.get(key) ?? null;
-    }
-  }
-  return memoryStore.get(key) ?? null;
-}
-
-function writePersistenceValue(key, value) {
-  if (isLocalTestMode()) {
-    try {
-      localStorage.setItem(key, String(value));
-    } catch {
-      memoryStore.set(key, String(value));
-    }
-    return;
-  }
-  memoryStore.set(key, String(value));
-}
-
-function readAuthToken() {
-  const fromMemoryOrLocal =
-    readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
-  if (fromMemoryOrLocal) return fromMemoryOrLocal;
-
+function readStorage(key) {
   try {
-    return (
-      sessionStorage.getItem('bip_access_token') ||
-      sessionStorage.getItem('access_token') ||
-      localStorage.getItem('bip_access_token') ||
-      localStorage.getItem('access_token') ||
-      null
-    );
+    if (isLocalRuntime()) {
+      return localStorage.getItem(key) ?? sessionStorage.getItem(key);
+    }
+    return sessionStorage.getItem(key) ?? localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function getAuthHeaders(includeJson = false) {
-  const token = readAuthToken();
-  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
+function writeStorage(key, value) {
+  try {
+    if (isLocalRuntime()) {
+      localStorage.setItem(key, String(value));
+    } else {
+      sessionStorage.setItem(key, String(value));
+      localStorage.setItem(key, String(value));
+    }
+  } catch {}
 }
 
 function normalizeBipUsername(value) {
@@ -137,21 +78,21 @@ function resolvePhotoSrc(photo) {
 
 function readUserScopedProfile(user) {
   const email = String(user?.email || '').trim().toLowerCase();
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
   let scoped = {};
   let globalProfile = {};
 
   if (localMode) {
     if (email) {
       try {
-        scoped = JSON.parse(readPersistenceValue(`bip_profile_${email}`) || '{}');
+        scoped = JSON.parse(readStorage(`bip_profile_${email}`) || '{}');
       } catch {
         scoped = {};
       }
     }
 
     try {
-      globalProfile = JSON.parse(readPersistenceValue('bip_user_profile') || '{}') || {};
+      globalProfile = JSON.parse(readStorage('bip_user_profile') || '{}') || {};
     } catch {
       globalProfile = {};
     }
@@ -184,7 +125,7 @@ function readUserScopedProfile(user) {
     scoped?.profilePhoto,
     globalProfile?.profile_photo,
     globalProfile?.profilePhoto,
-    localMode ? readPersistenceValue('bip_user_profile_photo') || '' : '',
+    readStorage('bip_user_profile_photo') || '',
     typeof window !== 'undefined' ? window?.userProfilePhotoUrl || '' : '',
   ].filter(Boolean);
 
@@ -201,7 +142,7 @@ function readUserScopedProfile(user) {
 }
 
 export default function ProfilePage() {
-  const localMode = isLocalTestMode();
+  const localMode = isLocalRuntime();
   const { user, login } = useAuth();
   const navigate = useNavigate();
 
@@ -259,19 +200,21 @@ export default function ProfilePage() {
       };
       if (localMode) {
         try {
-          const prev = JSON.parse(readPersistenceValue('profile_interactions') || '[]');
+          const prev = JSON.parse(readStorage('profile_interactions') || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
-          writePersistenceValue('profile_interactions', JSON.stringify(next));
+          writeStorage('profile_interactions', JSON.stringify(next));
         } catch {}
         return;
       }
 
-      fetch(buildApiUrl('/api/profile/interactions'), {
+      fetch(buildApiUrl('/api/interactions'), {
         method: 'POST',
         credentials: 'include',
         headers: getAuthHeaders(true),
         body: JSON.stringify({
           event_type: eventType,
+          source: 'ProfilePage.jsx',
+          path: window.location.pathname,
           details,
           occurred_at: entry.created_at,
         }),
@@ -383,7 +326,7 @@ export default function ProfilePage() {
         const photo = p.profile_photo || p.profilePhoto || '';
         if (photo) {
           setExistingPhoto(photo);
-          writePersistenceValue('bip_user_profile_photo', photo);
+          writeStorage('bip_user_profile_photo', photo);
           if (typeof window !== 'undefined') {
             window.userProfilePhotoUrl = photo;
           }
@@ -709,7 +652,7 @@ export default function ProfilePage() {
       existingPhoto ||
       user?.profile_photo ||
       user?.profilePhoto ||
-      readPersistenceValue('bip_user_profile_photo') ||
+      readStorage('bip_user_profile_photo') ||
       '';
     const resolvedPhoto = resolvedPhotoValue || fallbackPhoto || '';
 
@@ -725,17 +668,17 @@ export default function ProfilePage() {
     };
 
     if (typeof login === 'function') {
-      login({ user: nextUser });
+      login({ user: nextUser, access_token: getAuthToken() });
     } else {
-      writePersistenceValue('bip_user_profile', JSON.stringify(nextUser));
+      writeStorage('bip_user_profile', JSON.stringify(nextUser));
     }
 
     if (email) {
-      writePersistenceValue(`bip_profile_${email}`, JSON.stringify(nextUser));
+      writeStorage(`bip_profile_${email}`, JSON.stringify(nextUser));
     }
 
     if (resolvedPhoto) {
-      writePersistenceValue('bip_user_profile_photo', resolvedPhoto);
+      writeStorage('bip_user_profile_photo', resolvedPhoto);
       if (typeof window !== 'undefined') {
         window.userProfilePhotoUrl = resolvedPhoto;
       }
@@ -797,7 +740,7 @@ export default function ProfilePage() {
         existingPhoto ||
         user?.profile_photo ||
         user?.profilePhoto ||
-        readPersistenceValue('bip_user_profile_photo') ||
+        readStorage('bip_user_profile_photo') ||
         '';
       const formData = new FormData();
       formData.append('name', trimmedName);
@@ -831,6 +774,7 @@ export default function ProfilePage() {
         const serverMessage =
           apiData?.message ||
           apiData?.error ||
+          apiData?.msg ||
           `Could not save profile (HTTP ${res.status}).`;
         const isConflict =
           res.status === 409 || /username|taken|exists|unique/i.test(serverMessage);
