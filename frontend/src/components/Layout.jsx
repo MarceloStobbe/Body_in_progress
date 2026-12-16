@@ -113,6 +113,7 @@ export default function Layout({ children }) {
   const localMode = isLocalRuntime();
   const auth = useAuth?.() || {};
   const user = auth.user ?? null;
+  const userId = user?.id ?? null;
   const logout = typeof auth.logout === 'function' ? auth.logout : () => {};
   const isAuthenticated = Boolean(auth.isAuthenticated ?? user);
   const isAdmin = user?.role === 'admin';
@@ -222,7 +223,8 @@ export default function Layout({ children }) {
         }
       })
       .catch(() => {});
-  }, [localMode, isAuthenticated, user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localMode, isAuthenticated, userId]);
 
   useEffect(() => {
     const onDocClick = (e) => {
@@ -287,11 +289,11 @@ export default function Layout({ children }) {
       .then((res) => (res.ok ? res.json() : []))
       .then((list) => {
         if (!Array.isArray(list)) return;
-        const count = list.filter((n) => !n.is_read && n.recipient_id === user?.id).length;
+        const count = list.filter((n) => !n.is_read && n.recipient_id === userId).length;
         setUnreadCount(count);
       })
       .catch(() => {});
-  }, [isAuthenticated, user?.id, location.pathname]);
+  }, [isAuthenticated, userId, location.pathname]);
 
   useEffect(() => {
     setImgError(false);
@@ -555,6 +557,7 @@ export default function Layout({ children }) {
                         color: '#111',
                       }}
                       title="Play / Pause Radio"
+                      aria-label="Play or pause radio"
                     >
                       <i
                         id="headerRadioToggleIcon"
@@ -574,6 +577,7 @@ export default function Layout({ children }) {
                         color: 'var(--text-main)',
                       }}
                       title="Stop & Close Radio"
+                      aria-label="Stop and close radio"
                     >
                       <i className="bi bi-x" style={{ fontSize: '0.85rem' }}></i>
                     </button>
