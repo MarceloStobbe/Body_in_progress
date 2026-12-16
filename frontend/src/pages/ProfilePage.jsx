@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
@@ -70,9 +70,26 @@ function writePersistenceValue(key, value) {
   memoryStore.set(key, String(value));
 }
 
-function getAuthHeaders(includeJson = false) {
-  const token =
+function readAuthToken() {
+  const fromMemoryOrLocal =
     readPersistenceValue('bip_access_token') || readPersistenceValue('access_token');
+  if (fromMemoryOrLocal) return fromMemoryOrLocal;
+
+  try {
+    return (
+      sessionStorage.getItem('bip_access_token') ||
+      sessionStorage.getItem('access_token') ||
+      localStorage.getItem('bip_access_token') ||
+      localStorage.getItem('access_token') ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function getAuthHeaders(includeJson = false) {
+  const token = readAuthToken();
   const headers = { 'X-Requested-With': 'XMLHttpRequest' };
   if (includeJson) {
     headers['Content-Type'] = 'application/json';
@@ -101,6 +118,21 @@ function formatDateInput(value) {
     return value.slice(0, 10);
   }
   return '';
+}
+
+function resolvePhotoSrc(photo) {
+  if (!photo) return '';
+  const trimmed = String(photo).trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('/')
+  ) {
+    return trimmed;
+  }
+  return `${API_ORIGIN}/static/uploads/profile_photos/${trimmed}`;
 }
 
 function readUserScopedProfile(user) {
@@ -146,10 +178,10 @@ function readUserScopedProfile(user) {
   );
 
   const candidates = [
-    scoped?.profile_photo,
-    scoped?.profilePhoto,
     user?.profile_photo,
     user?.profilePhoto,
+    scoped?.profile_photo,
+    scoped?.profilePhoto,
     globalProfile?.profile_photo,
     globalProfile?.profilePhoto,
     localMode ? readPersistenceValue('bip_user_profile_photo') || '' : '',
@@ -173,10 +205,11 @@ export default function ProfilePage() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
 
-  const initialData = readUserScopedProfile(user);
+  const initialData = useMemo(() => readUserScopedProfile(user), [user]);
 
   const [name, setName] = useState(initialData.name);
   const [bipUsername, setBipUsername] = useState(initialData.bipUsername);
+  const [savedBipUsername, setSavedBipUsername] = useState(initialData.bipUsername);
   const [birthDate, setBirthDate] = useState(initialData.birthDate);
   const [existingPhoto, setExistingPhoto] = useState(initialData.profilePhoto);
   const [isDarkMode, setIsDarkMode] = useState(() => {
@@ -229,9 +262,7 @@ export default function ProfilePage() {
           const prev = JSON.parse(readPersistenceValue('profile_interactions') || '[]');
           const next = Array.isArray(prev) ? [entry, ...prev].slice(0, 500) : [entry];
           writePersistenceValue('profile_interactions', JSON.stringify(next));
-        } catch {
-
-        }
+        } catch {}
         return;
       }
 
@@ -318,18 +349,19 @@ export default function ProfilePage() {
   }, [recordProfileInteraction]);
 
   useEffect(() => {
-    const synced = readUserScopedProfile(user);
-    if (synced.name) setName(synced.name);
-    if (synced.bipUsername) setBipUsername(synced.bipUsername);
-    if (synced.birthDate) setBirthDate(synced.birthDate);
-    if (synced.profilePhoto) {
-      setExistingPhoto((prev) => synced.profilePhoto || prev);
+    if (initialData.name) setName(initialData.name);
+    if (initialData.bipUsername) {
+      setBipUsername(initialData.bipUsername);
+      setSavedBipUsername(initialData.bipUsername);
+    }
+    if (initialData.birthDate) setBirthDate(initialData.birthDate);
+    if (initialData.profilePhoto) {
+      setExistingPhoto((prev) => initialData.profilePhoto || prev);
     }
     setHasNewImage(false);
-  }, [user]);
+  }, [initialData]);
 
   useEffect(() => {
-    if (localMode) return;
     const emailParam = user?.email ? `?email=${encodeURIComponent(user.email)}` : '';
     fetch(buildApiUrl(`/api/profile${emailParam}`), {
       method: 'GET',
@@ -342,7 +374,10 @@ export default function ProfilePage() {
         const p = data.profile || data.user || data;
         if (p.name) setName(p.name);
         const normalized = normalizeBipUsername(p.bip_username || p.bipUsername || '');
-        if (normalized) setBipUsername(normalized);
+        if (normalized) {
+          setBipUsername(normalized);
+          setSavedBipUsername(normalized);
+        }
         const formattedBirth = formatDateInput(p.birth_date || p.birthDate || '');
         if (formattedBirth) setBirthDate(formattedBirth);
         const photo = p.profile_photo || p.profilePhoto || '';
@@ -355,12 +390,12 @@ export default function ProfilePage() {
         }
       })
       .catch(() => {});
-  }, [localMode, user?.email]);
+  }, [user?.email]);
 
   useEffect(() => {
     const normalized = normalizeBipUsername(bipUsername);
     const currentSaved = normalizeBipUsername(
-      initialData.bipUsername || user?.bip_username || user?.bipUsername || ''
+      savedBipUsername || user?.bip_username || user?.bipUsername || ''
     );
 
     if (!normalized) {
@@ -408,8 +443,10 @@ export default function ProfilePage() {
             );
             return;
           }
-          setUsernameStatus('available');
-          setUsernameFeedback('Username is available. You must select a unique username.');
+          setUsernameStatus('idle');
+          setUsernameFeedback(
+            'Could not verify username availability right now. It will be checked on save.'
+          );
           return;
         }
 
@@ -430,8 +467,10 @@ export default function ProfilePage() {
         }
       } catch {
         if (cancelled) return;
-        setUsernameStatus('available');
-        setUsernameFeedback('Username is available. You must select a unique username.');
+        setUsernameStatus('idle');
+        setUsernameFeedback(
+          'Could not verify username availability right now. It will be checked on save.'
+        );
       }
     }, 300);
 
@@ -439,7 +478,7 @@ export default function ProfilePage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [bipUsername, initialData.bipUsername, user]);
+  }, [bipUsername, savedBipUsername, user]);
 
   const clampOffsets = (img, activeScale) => {
     const canvasEl = canvasRef.current;
@@ -702,6 +741,7 @@ export default function ProfilePage() {
       }
     }
 
+    setSavedBipUsername(normalizedHandle);
     setExistingPhoto(resolvedPhoto);
     window.dispatchEvent(new CustomEvent('bipProfileUpdated', { detail: nextUser }));
   };
@@ -788,16 +828,22 @@ export default function ProfilePage() {
 
       if (!res.ok) {
         recordProfileInteraction('save_profile_failed', { status: res.status });
-        setUsernameStatus('taken');
-        setUsernameFeedback(
-          'This username is already in use. You must select a unique username.'
-        );
-        setStatusType('danger');
-        setStatusMessage(
+        const serverMessage =
           apiData?.message ||
-            apiData?.error ||
-            'Could not save profile. Check if this BIP username is already taken.'
-        );
+          apiData?.error ||
+          `Could not save profile (HTTP ${res.status}).`;
+        const isConflict =
+          res.status === 409 || /username|taken|exists|unique/i.test(serverMessage);
+
+        if (isConflict) {
+          setUsernameStatus('taken');
+          setUsernameFeedback(
+            'This username is already in use. You must select a unique username.'
+          );
+        }
+
+        setStatusType('danger');
+        setStatusMessage(serverMessage);
         return;
       }
 
@@ -839,13 +885,7 @@ export default function ProfilePage() {
     }
   };
 
-  const resolvedExistingSrc = existingPhoto
-    ? existingPhoto.startsWith('data:') ||
-      existingPhoto.startsWith('http') ||
-      existingPhoto.startsWith('/')
-      ? existingPhoto
-      : `${API_ORIGIN}/static/uploads/profile_photos/${existingPhoto}`
-    : '';
+  const resolvedExistingSrc = resolvePhotoSrc(existingPhoto);
 
   const usernameBorderColor =
     usernameStatus === 'available'
