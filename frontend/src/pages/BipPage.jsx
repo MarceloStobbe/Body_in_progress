@@ -2,15 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
 import { useAuth } from '../context/AuthContext';
 import {
+  API_ORIGIN,
   buildApiUrl,
   getAuthHeaders,
   isLocalRuntime,
 } from '../api/client';
 
-const API_ORIGIN = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000/api').replace(
-  /\/api\/?$/,
-  ''
-);
 const STORY_TTL_MS = 24 * 60 * 60 * 1000;
 
 function readPersistenceValue(key) {
@@ -663,6 +660,7 @@ export default function BipPage() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [postingLabel, setPostingLabel] = useState('Posting...');
+  const [publishError, setPublishError] = useState('');
   const activeSubmissionKeyRef = useRef(null);
 
   const [currentStoryIndex, setCurrentStoryIndex] = useState(0);
@@ -914,10 +912,12 @@ export default function BipPage() {
     const onShow = () => {
       silenceAllFeedMedia(null);
       setMusicDropdownOpen(false);
+      setPublishError('');
     };
     const onHidden = () => {
       stopPreviewAudio();
       setMusicDropdownOpen(false);
+      setPublishError('');
     };
 
     createEl.addEventListener('show.bs.modal', onShow);
@@ -1122,6 +1122,7 @@ export default function BipPage() {
     silenceAllFeedMedia(null);
     stopPreviewAudio();
     setMusicDropdownOpen(false);
+    setPublishError('');
     setComposerMode(mode);
     setIsSubmitting(false);
     activeSubmissionKeyRef.current = null;
@@ -1155,6 +1156,7 @@ export default function BipPage() {
   const handleMediaFileChange = (e) => {
     const file = e.target.files?.[0] || null;
     const measured = measurePreviewContainer();
+    setPublishError('');
     setZoomLevel(100);
     setPan({ x: 0, y: 0 });
     setMediaDims({ width: 0, height: 0 });
@@ -1304,6 +1306,7 @@ export default function BipPage() {
       recordBipInteraction('create_post', { post_id: createdPost.id });
     }
 
+    setPublishError('');
     stopPreviewAudio();
     clearSelectedMedia();
     setCaptionInput('');
@@ -1321,6 +1324,7 @@ export default function BipPage() {
 
   const sendPostData = (formData, isStoryMode, fallbackMediaUrl) => {
     const endpoint = buildApiUrl(isStoryMode ? '/api/bip/stories' : '/api/bip/posts');
+    setPublishError('');
 
     fetch(endpoint, {
       method: 'POST',
@@ -1329,9 +1333,14 @@ export default function BipPage() {
       body: formData,
     })
       .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json')
+          ? await res.json().catch(() => ({}))
+          : { message: await res.text().catch(() => '') };
         if (!res.ok) {
-          throw new Error(data.message || 'Publish failed');
+          throw new Error(
+            data?.message || data?.error || `Publish failed (HTTP ${res.status})`
+          );
         }
         return data;
       })
@@ -1353,9 +1362,13 @@ export default function BipPage() {
           });
         } else {
           refreshBipData();
+          if (createPostModalRef.current) {
+            const inst = Modal.getInstance(createPostModalRef.current);
+            if (inst) inst.hide();
+          }
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (localMode) {
           appendPublishedItem(isStoryMode, {
             id: Date.now(),
@@ -1368,6 +1381,8 @@ export default function BipPage() {
             media_url: fallbackMediaUrl,
             created_at: new Date().toISOString(),
           });
+        } else {
+          setPublishError(err?.message || 'Could not publish. Please check connection or server logs.');
         }
       })
       .finally(() => {
@@ -1395,6 +1410,7 @@ export default function BipPage() {
     if (activeSubmissionKeyRef.current === submissionKey) return;
 
     activeSubmissionKeyRef.current = submissionKey;
+    setPublishError('');
     setPostingLabel(isStoryMode ? 'Posting story...' : 'Posting publication...');
     setIsSubmitting(true);
 
@@ -1459,6 +1475,7 @@ export default function BipPage() {
       );
     };
     img.onerror = () => {
+      setPublishError('Could not process selected image.');
       setIsSubmitting(false);
       activeSubmissionKeyRef.current = null;
     };
@@ -3008,6 +3025,12 @@ export default function BipPage() {
                     </div>
                   </div>
                 </div>
+
+                {publishError && (
+                  <div className="alert alert-danger py-2 small mt-3 mb-0" role="alert">
+                    {publishError}
+                  </div>
+                )}
 
                 <button
                   type="submit"
